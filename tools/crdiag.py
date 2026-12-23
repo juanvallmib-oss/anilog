@@ -48,7 +48,9 @@ for path in ('/accounts/v1/me/multiprofile', '/accounts/v1/me/profiles'):
         for i, p in enumerate(profs):
             name = str(p.get('profile_name') or p.get('username') or '').lower()
             pid = p.get('profile_id')
-            hit = hashlib.sha256(name.encode()).hexdigest()[:16] == want
+            norm = ''.join(ch for ch in name if ch.isalnum())
+            # contains "shadyrib" (8 letters), checked through the hash so the name stays out of the repo
+            hit = any(hashlib.sha256(norm[k:k + 8].encode()).hexdigest()[:16] == want for k in range(max(1, len(norm) - 7)))
             print(f'  profile {i}: is_current={pid == cur} is_primary={p.get("is_primary")} matches={hit}')
             if hit: target = pid
     break
