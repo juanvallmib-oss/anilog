@@ -20,6 +20,8 @@ document.documentElement.classList.toggle('min', MIN);
 const PAY_KEY = 'anilog.paywall';
 let PAYWALL = false;
 try { PAYWALL = localStorage.getItem(PAY_KEY) === '1'; } catch {}
+// Alex's and Robert's install pages switch it on for them (data-paywall on <html>). Remove that attribute to turn it off.
+if (document.documentElement.dataset.paywall === '1') PAYWALL = true;
 const MANGA_LABEL = { plan: 'Plan to read', watching: 'Reading', watched: 'Read' };
 const isManga = it => !!it && it.type === 'manga';
 const stLabel = (it, st = it && it.status) => (isManga(it) ? MANGA_LABEL : STATUS_LABEL)[st];
