@@ -716,7 +716,6 @@ const search = { q: '', type: '', results: [], total: 0, page: 0, error: '', loa
 let pendingQuery = null;
 
 function viewSearch() {
-  if (!state.apiKey) { view.innerHTML = keyNeeded(); return; }
   const types = [['', 'All'], ['series', 'Series'], ['movie', 'Movies']];
   view.innerHTML = `
     <div class="searchbar"><input id="q" type="search" placeholder="Search anime, e.g. Frieren" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" value="${esc(search.q)}"><button type="button" id="qclear" class="qclear" aria-label="Clear search"${search.q ? '' : ' hidden'}>&times;</button></div>
@@ -754,35 +753,35 @@ function viewSearch() {
 async function runSearch(raw, page) {
   const q = raw.trim();
   const seq = ++search.seq;
-  if (page === 1) { search.q = q; search.results = []; search.total = 0; search.page = 0; }
+  if (page === 1) { search.q = q; search.results = []; search.more = false; search.page = 0; }
   search.error = '';
   if (q.length < 2) { search.loading = false; renderResults(); return; }
   search.loading = true;
   renderResults();
   try {
-    const params = { s: q, page };
-    if (search.type) params.type = search.type;
-    const data = await omdb(params);
+    // AniList only lists anime, so nothing else can show up here.
+    const fmt = search.type === 'movie' ? '[MOVIE]' : search.type === 'series' ? '[TV, TV_SHORT, ONA, OVA]' : '[TV, TV_SHORT, ONA, OVA, MOVIE, SPECIAL]';
+    const data = await al(`query($s: String, $p: Int) { Page(page: $p, perPage: 24) { pageInfo { hasNextPage } media(search: $s, type: ANIME, isAdult: false, format_in: ${fmt}, sort: [SEARCH_MATCH, POPULARITY_DESC]) { ${AL_FIELDS} } } }`, { s: q, p: page });
     if (seq !== search.seq) return;
-    const seen = new Set(search.results.map(r => r.imdbID));
-    for (const r of data.Search || []) {
-      if ((r.Type === 'series' || r.Type === 'movie') && /^tt\d+$/.test(r.imdbID) && !seen.has(r.imdbID)) {
-        seen.add(r.imdbID);
-        search.results.push(r);
-      }
-    }
-    search.total = parseInt(data.totalResults, 10) || 0;
+    const seen = new Set(search.results.map(m => m.id));
+    for (const m of data.Page.media) if (!seen.has(m.id)) { seen.add(m.id); search.results.push(m); }
+    search.more = !!data.Page.pageInfo.hasNextPage;
     search.page = page;
   } catch (err) {
     if (seq !== search.seq) return;
-    if (err.kind === 'notfound') search.page = page;
-    else if (/too many results/i.test(err.message)) search.error = 'Too many matches — type a bit more.';
-    else search.error = err.message;
+    search.error = err.message;
   }
   search.loading = false;
   renderResults();
 }
 
+function libraryMatch(m) {
+  let tt = null;
+  try { tt = localStorage.getItem(CACHE_PREFIX + 'almap.' + m.id); } catch {}
+  if (tt && state.items[tt]) return state.items[tt];
+  const names = [normTitle(m.title && m.title.english), normTitle(m.title && m.title.romaji)].filter(Boolean);
+  return Object.values(state.items).find(i => names.includes(normTitle(i.title))) || null;
+}
 function renderResults() {
   const box = $('#sres');
   if (!box) return;
@@ -790,25 +789,23 @@ function renderResults() {
   let html = '';
   if (s.error) html += `<div class="notice err">${esc(s.error)}</div>`;
   if (s.results.length) {
-    html += `<div class="grid">${s.results.map(r => {
-      const lib = state.items[r.imdbID];
-      return tileHTML(`#/title/${r.imdbID}`, {
-        poster: cleanPoster(r.Poster), title: r.Title,
-        sub: [r.Year, r.Type === 'movie' ? 'Movie' : 'Series'].filter(Boolean).join(' · '),
-        tr: lib ? `<span class="you">${STATUS_LABEL[lib.status]}</span>` : '',
-      });
+    html += `<div class="grid">${s.results.map(m => {
+      const lib = libraryMatch(m);
+      const fmtLabel = m.format === 'MOVIE' ? 'Movie' : m.format === 'SPECIAL' ? 'Special' : m.format === 'OVA' ? 'OVA' : 'Series';
+      return alTile(m, [m.seasonYear, fmtLabel].filter(Boolean).join(' · '), { hide: false, tr: lib ? `<span class="you">${STATUS_LABEL[lib.status]}</span>` : '' });
     }).join('')}</div>`;
-    if (s.page * 10 < s.total) {
+    if (s.more) {
       html += `<div class="more"><button type="button" class="btn ghost" id="loadmore" ${s.loading ? 'disabled' : ''}>${s.loading ? 'Loading…' : 'Load more'}</button></div>`;
     }
   } else if (s.loading) {
     html += `<div class="loading">Searching…</div>`;
   } else if (s.q.length >= 2 && !s.error && s.page) {
-    html += `<div class="empty"><p>No results for “${esc(s.q)}”. Try the English or Japanese title.</p></div>`;
+    html += `<div class="empty"><p>No anime found for “${esc(s.q)}”. Try the English or Japanese title.</p></div>`;
   } else if (!s.q) {
-    html += `<p class="hint">Search by title. Results come from IMDb.</p>`;
+    html += `<p class="hint">Search anime by title. Results come from AniList.</p>`;
   }
   box.innerHTML = html;
+  box.querySelectorAll('[data-q]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); openAniList(a); }));
   const more = $('#loadmore');
   if (more) more.addEventListener('click', () => runSearch(s.q, s.page + 1));
 }
@@ -1446,10 +1443,11 @@ async function loadBrowse(genre) {
 
 const notHidden = m => !(state.hidden[m.id] && state.hidden[m.id].on);
 const hiddenCount = () => Object.values(state.hidden).filter(h => h.on).length;
-function alTile(m, sub) {
+function alTile(m, sub, opts = {}) {
+  const hide = opts.hide !== false;
   const sc = m.averageScore ? m.averageScore / 10 : null;
   return `<a class="tile" href="#/search" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}">
-    <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></span>` : ''}<button type="button" class="hidebtn" data-hide="${m.id}" data-title="${esc(alName(m))}" aria-label="Not interested">&times;</button></div>
+    <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></span>` : ''}${hide ? `<button type="button" class="hidebtn" data-hide="${m.id}" data-title="${esc(alName(m))}" aria-label="Not interested">&times;</button>` : ''}${opts.tr ? `<span class="tr">${opts.tr}</span>` : ''}</div>
     <div class="tname">${esc(alName(m))}</div>
     <div class="tsub">${esc(sub)}</div>
   </a>`;
@@ -1619,6 +1617,7 @@ async function openAniList(a) {
   try { tt = localStorage.getItem(key); } catch {}
   if (tt) { location.hash = '#/title/' + tt; return; }
   const fallback = msg => {
+    if (parseRoute().name === 'search') { toast(state.apiKey ? 'Couldn’t find this one on IMDb, so it can’t be opened yet.' : 'Add your OMDb key in Settings to open shows.'); return; }
     if (msg) toast(msg);
     search.q = a.dataset.q; search.type = '';
     pendingQuery = a.dataset.q;
