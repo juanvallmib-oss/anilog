@@ -18,6 +18,8 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { background: var(--bg); }
+/* No sideways sliding: nothing may widen the page, and no rubber-band side to side. */
+html, body { overflow-x: clip; overscroll-behavior-x: none; max-width: 100%; }
 body { margin: 0; color: var(--text); }
 body {
   font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Helvetica Neue", Arial, sans-serif;
@@ -664,72 +666,143 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 .switch.on span { transform: translateX(20px); }
 
 /* ---------- minimal look (html.min, owner's test) ----------
-   Same features, less chrome: no boxes, no coloured badges, text tabs, icon-only tab bar. */
-html.min #topbar h1 { font-size: 28px; font-weight: 700; }
-html.min .sec { font-size: 17px; font-weight: 700; margin: 26px 16px 10px; letter-spacing: -0.01em; }
-html.min .lbl { letter-spacing: 0.04em; font-weight: 600; }
+   Black and white, one weight of line, type does the work. Every feature stays; the chrome goes. */
+html.min:root {
+  --bg: #000; --bar: rgba(0, 0, 0, 0.72); --tabbar: rgba(0, 0, 0, 0.78);
+  --card: #0d0d0e; --raised: #161618; --chip: #141416;
+  --text: #f5f5f7; --muted: #86868b; --faint: #48484c; --line: rgba(255, 255, 255, 0.08);
+  --accent: #f5f5f7 !important; --accent-soft: rgba(255, 255, 255, 0.1) !important; --accent-text: #000;
+  --star: #f5f5f7; --danger: #ff6961;
+}
+html.min body { letter-spacing: -0.005em; padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+html.min ::selection { background: rgba(255, 255, 255, 0.25); }
 
-/* tab bar: icons only */
-html.min #tabs { padding: 4px 6px; border-radius: 26px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); }
-html.min #tabs a { font-size: 0; gap: 0; padding: 11px 0; }
-html.min #tabs a.on { background: none; }
-html.min #tabs svg { width: 24px; height: 24px; }
-html.min body { padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px)); }
+/* header: one big quiet title */
+html.min #topbar { padding-bottom: 8px; -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); }
+html.min #topbar h1 { font-size: 34px; font-weight: 700; letter-spacing: -0.035em; }
+html.min .back { color: var(--text); font-weight: 400; font-size: 16px; opacity: 0.85; }
 
-/* sections instead of boxes */
-html.min .card { background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; margin: 0 16px; padding: 18px 0; }
-html.min .hero + #trailer + .notice + .card, html.min .hero + #trailer + .card { border-top: 0; }
+/* tab bar: flat strip, icons only, active = white */
+html.min #tabs {
+  left: 0; right: 0; bottom: 0; max-width: none; border-radius: 0; border: 0; box-shadow: none;
+  border-top: 0.5px solid var(--line); padding: 6px 12px calc(6px + env(safe-area-inset-bottom, 0px));
+  background: var(--tabbar);
+}
+html.min #tabs a { font-size: 0; gap: 0; padding: 9px 0; color: var(--faint); background: none; transition: color 0.2s; }
+html.min #tabs a.on { color: var(--text); background: none; }
+html.min #tabs a.on svg { stroke: currentColor; }
+html.min #tabs svg { width: 24px; height: 24px; stroke-width: 1.6; }
+
+/* sections: small labels and air instead of boxes */
+html.min .sec, html.min .card h3 {
+  font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted);
+}
+html.min .sec { margin: 34px 16px 12px; }
+html.min .sec a, html.min .sec button { text-transform: none; letter-spacing: 0; font-size: 13px; }
+html.min .card h3 { margin-bottom: 10px; }
+html.min .card { background: none; border: 0; border-radius: 0; margin: 0 16px; padding: 20px 0; }
+html.min .card + .card { border-top: 0.5px solid var(--line); }
 html.min .list { background: none; border: 0; border-radius: 0; }
-html.min .row { background: none; padding: 10px 0; }
-html.min .rrow.dragging { background: var(--raised); padding: 10px 8px; border-radius: 12px; }
+html.min .row { background: none; padding: 11px 0; border-color: var(--line); }
+html.min .rrow.dragging { background: var(--raised); padding: 11px 10px; border-radius: 12px; }
 html.min .notice { background: none; border: 0; padding: 4px 0; }
+html.min .lbl { letter-spacing: 0.08em; font-weight: 600; font-size: 11px; }
+html.min .sub { color: var(--muted); }
 
-/* filters and tabs as plain text */
-html.min .seg { gap: 20px; }
-html.min .seg button { border: 0; background: none; padding: 6px 0; font-size: 15px; color: var(--muted); }
+/* buttons and links: white pills, hairline outlines, plain links */
+html.min .btn { background: var(--text); color: #000; font-weight: 600; }
+html.min .btn.ghost { background: none; color: var(--text); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18); }
+html.min .btn.danger { background: none; color: var(--danger); box-shadow: inset 0 0 0 1px rgba(255, 105, 97, 0.35); }
+html.min .card a:not(.btn), html.min .link, html.min .linkbtn { color: var(--text); text-decoration: none; }
+html.min p a:not(.btn), html.min .linkbtn { text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.28); text-underline-offset: 3px; }
+html.min .sec .link, html.min .sec a { color: var(--muted); }
+html.min .link.danger { color: var(--danger); }
+html.min .badge { background: none; color: var(--muted); padding: 0; }
+html.min .switch.on span { background: #000; }
+
+/* inputs: soft wells, no borders */
+html.min .searchbar input, html.min .field input {
+  border: 0; background: #111113; border-radius: 12px; height: 40px; padding: 0 14px;
+}
+html.min .searchbar input:focus, html.min .field input:focus { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.2); }
+html.min input::placeholder { color: #5b5b60; }
+
+/* filters: words, not chips */
+html.min .seg { gap: 22px; margin: 6px 16px 10px; }
+html.min .seg button { border: 0; background: none; padding: 6px 0; font-size: 15px; font-weight: 500; color: var(--faint); transition: color 0.2s; }
 html.min .seg button.on { background: none; color: var(--text); }
 html.min .seg .count { display: none; }
-html.min .chips button { border: 0; background: none; padding: 6px 0; margin-right: 10px; font-size: 14px; }
+html.min .chips { gap: 18px; }
+html.min .chips button { border: 0; background: none; padding: 6px 0; font-size: 14px; color: var(--faint); }
 html.min .chips button.on { background: none; color: var(--text); }
-html.min .modesw { background: none; padding: 0; gap: 14px; }
-html.min .modesw button { padding: 4px 0; font-size: 14px; }
-html.min .modesw button.on { background: none; box-shadow: none; }
-html.min .toolbar select { border: 0; background: none; padding: 4px 0; color: var(--muted); text-align: right; }
-html.min .searchbar input { border: 0; background: rgba(255, 255, 255, 0.06); border-radius: 12px; }
+html.min .toolbar { margin: 0 16px 16px; }
+html.min .modesw { background: none; padding: 0; gap: 16px; }
+html.min .modesw button { padding: 4px 0; font-size: 13px; font-weight: 500; color: var(--faint); }
+html.min .modesw button.on { background: none; box-shadow: none; color: var(--muted); }
+html.min .toolbar select { border: 0; background: none; padding: 4px 0; color: var(--faint); text-align: right; font-size: 13px; }
 
-/* posters: no badges or heavy shadows */
-html.min .tposter { border-radius: 8px; box-shadow: none; }
-html.min .tposter::after { background: none; }
-html.min .poster.big { border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5); }
-html.min .tname { font-weight: 500; }
+/* library grid: posters only, small type underneath */
+html.min .grid { gap: 26px 10px; }
+html.min .tposter { border-radius: 6px; box-shadow: none; background: #0f0f10; }
+html.min .tposter::after { background: none; box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1); }
+html.min .tname { margin-top: 9px; font-size: 13px; font-weight: 500; -webkit-line-clamp: 1; letter-spacing: -0.01em; }
+html.min .tsub { font-size: 12px; color: var(--faint); margin-top: 1px; }
 html.min .hidebtn { width: 22px; height: 22px; font-size: 14px; line-height: 22px; opacity: 0.6; }
+html.min .tl .pill, html.min .mtile .pill { background: rgba(0, 0, 0, 0.6) !important; color: #fff !important; padding: 2px 6px; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
 
-/* scores: plain numbers, no colours */
+/* up next: a quiet list you can swipe */
+html.min .upnext { gap: 18px; margin: 2px 0 18px; }
+html.min .upcard { background: none; padding: 0; width: min(72%, 270px); }
+html.min .upcard img, html.min .upcard .ph { border-radius: 5px; }
+html.min .uptick { background: none; border-color: rgba(255, 255, 255, 0.2); }
+html.min .uptick.ok, html.min .uptick:active { background: var(--text); color: #000; }
+html.min .statstrip { display: none; }
+
+/* title page */
+html.min .backdrop { filter: blur(40px) saturate(1.05) brightness(0.32); }
+html.min .hero { gap: 18px; padding-top: 20px; }
+html.min .poster.big { border-radius: 8px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6); }
+html.min .hmeta h2 { font-size: 26px; font-weight: 700; letter-spacing: -0.03em; }
+html.min .hmeta .sub { color: rgba(245, 245, 247, 0.55); font-size: 13px; }
+html.min .imdbbox { gap: 8px; margin-top: 14px; }
+html.min .imdbbox .pill { font-size: 22px; font-weight: 600; padding: 0; min-width: 0; }
+html.min .imdbbox .lbl { color: rgba(245, 245, 247, 0.45); }
+html.min .hacts .btn { background: none; color: var(--text); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22); }
+html.min .plot p { color: rgba(245, 245, 247, 0.72); font-size: 15px; line-height: 1.6; }
 html.min .pill { background: none !important; color: var(--text) !important; padding: 0; min-width: 0; font-weight: 600; }
-html.min .tl .pill, html.min .mtile .pill { background: rgba(12, 12, 16, 0.7) !important; color: #fff !important; padding: 2px 6px; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
-html.min .imdbbox .pill { font-size: 22px; padding: 0; min-width: 0; }
 html.min .scores .lbl, html.min .scores .pill { display: none; }
 html.min .mine::before { content: '★ '; }
 html.min .ratehead .mine::before { content: none; }
-html.min .mine { color: var(--muted); font-weight: 600; }
-
-/* rating: a quiet row of numbers */
-html.min .rate { gap: 0; }
-html.min .rate button { background: none; padding: 9px 0; font-weight: 500; color: var(--muted); border-radius: 8px; }
-html.min .rate button.on { background: none; color: var(--text); }
-html.min .rate button.cur { box-shadow: none; background: var(--text); color: var(--bg); font-weight: 700; }
+html.min .mine { color: var(--muted); font-weight: 500; }
 html.min .mine.big { color: var(--text); }
 
-/* where to watch: text links */
-html.min .where { gap: 4px 18px; }
-html.min .wlink { background: none; border: 0; padding: 4px 0; font-weight: 500; }
-html.min .wlink img { width: 18px; height: 18px; padding: 2px; }
+/* rating: ten quiet numbers, the chosen one is a white dot */
+html.min .rate { gap: 2px; }
+html.min .rate button { background: none; padding: 10px 0; font-weight: 500; color: var(--faint); border-radius: 50%; aspect-ratio: 1; max-width: 34px; justify-self: center; width: 100%; }
+html.min .rate button.on { background: none; color: var(--muted); }
+html.min .rate button.cur { box-shadow: none; background: var(--text); color: #000; font-weight: 700; }
 
-/* up next and stats */
-html.min .upcard { background: none; padding: 0; }
-html.min .statstrip { display: none; }
-html.min .backdrop { filter: blur(32px) saturate(1.1) brightness(0.45); }
+/* episodes */
+html.min .tick { border-color: rgba(255, 255, 255, 0.2); }
+html.min .tick.on { background: var(--text); border-color: var(--text); color: #000; }
+html.min .bar, html.min .chbar { background: rgba(255, 255, 255, 0.08); }
+
+/* where to watch: plain words with tiny logos */
+html.min .where { gap: 6px 20px; }
+html.min .wlink { background: none; border: 0; padding: 4px 0; font-weight: 500; font-size: 15px; text-decoration: none; }
+html.min .wlink img { width: 16px; height: 16px; padding: 1px; border-radius: 4px; }
+
+/* ranking: thin numbers, no colours */
+html.min .rnum, html.min .rrow:nth-child(-n+3) .rnum { color: var(--faint); font-size: 15px; font-weight: 500; width: 24px; }
+html.min .rrow:nth-child(1) .rnum { color: var(--text); }
+html.min .handle { opacity: 0.35; }
+html.min .row img, html.min .row .ph { border-radius: 5px; }
+
+/* sheets, toasts */
+html.min .sheet { background: #0e0e10; border-top: 0.5px solid var(--line); }
+html.min .toastbtn { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 html.min #view > .card:first-child { border-top: 0; padding-top: 8px; }
+html.min #view select { border: 0; background-color: transparent; color: var(--muted); padding-left: 0; }
 
 .chset { font-size: inherit; }
 #chmax { width: 70px; margin: 0 6px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--chip); font-size: 16px; }
@@ -737,3 +810,7 @@ html.min #view > .card:first-child { border-top: 0; padding-top: 8px; }
 #chday { padding: 3px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--chip); font-size: 14px; }
 
 .crtext { width: 100%; min-height: 90px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); font-size: 14px; resize: vertical; }
+
+/* iPhone zooms into any text box or menu under 16px when tapped, then the page drifts sideways.
+   Last in the file so it beats the smaller sizes above. */
+input:not(.stepper input), select, textarea { font-size: 16px !important; }
