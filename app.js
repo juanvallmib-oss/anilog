@@ -152,7 +152,11 @@ document.addEventListener('error', e => {
 /* ---------------- state ---------------- */
 
 function normalizeState(s) {
-  const out = { apiKey: '', items: {}, rank: [], deleted: {}, rankAt: 0, name: '', friends: [], sent: [], dismissed: {}, hidden: {} };
+  const out = { apiKey: '', items: {}, rank: [], deleted: {}, rankAt: 0, name: '', friends: [], sent: [], dismissed: {}, hidden: {}, hearts: {} };
+  // hearts: "<friend code>:<their show id>" -> { on, t, n }; n fingerprints the note, so a heart lapses when the note changes.
+  if (s && s.hearts && typeof s.hearts === 'object') for (const [k, v] of Object.entries(s.hearts)) {
+    if (/^[0-9a-f]{20,40}:(tt|al)\d+$/i.test(k) && v && typeof v === 'object' && Number(v.t) > 0 && typeof v.n === 'string') out.hearts[k] = { on: !!v.on, t: Number(v.t), n: v.n.slice(0, 12) };
+  }
   // hidden: AniList id -> { on, t, title }; "on: false" entries remember an un-hide so sync doesn't undo it.
   if (s && s.hidden && typeof s.hidden === 'object') for (const [k, v] of Object.entries(s.hidden)) {
     if (/^\d+$/.test(k) && v && typeof v === 'object' && Number(v.t) > 0) out.hidden[k] = { on: !!v.on, t: Number(v.t), title: String(v.title || '').slice(0, 120) };
@@ -1141,11 +1145,35 @@ function drawNote(editing = false) {
     inp.addEventListener('blur', finish);
     return;
   }
-  box.innerHTML = it.note
+  const likers = it.note ? noteLikers(it) : [];
+  box.innerHTML = (it.note
     ? `<button type="button" class="note" aria-label="Edit note"><span>${esc(it.note)}</span></button>`
-    : `<button type="button" class="note empty" aria-label="Add a note">+ Note</button>`;
+    : `<button type="button" class="note empty" aria-label="Add a note">+ Note</button>`)
+    + (likers.length ? `<button type="button" class="nlikes" aria-label="Who liked your note">${HEART}${likers.length > 1 ? likers.length : ''}</button>` : '');
   box.querySelector('.note').addEventListener('click', () => drawNote(true));
+  const nl = box.querySelector('.nlikes');
+  if (nl) nl.addEventListener('click', () => toast(`${listNames(likers)} liked your note`));
 }
+
+// Hearts on notes. Yours live in your profile as [friend code, their show id, note fingerprint].
+const HEART = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"/></svg>';
+function noteKey(note) {
+  let h = 5381;
+  for (const ch of String(note)) h = (h * 33 + ch.codePointAt(0)) >>> 0;
+  return h.toString(36);
+}
+const listNames = a => a.length <= 2 ? a.join(' and ') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`;
+// Friends who hearted your current note on this item.
+function noteLikers(it) {
+  if (!syncCfg.profileId || !it.note) return [];
+  const n = noteKey(it.note), out = [];
+  for (const f of state.friends) {
+    const p = friendProfile(f.code);
+    if (p && Array.isArray(p.hearts) && p.hearts.some(h => h[0] === syncCfg.profileId && h[1] === it.id && h[2] === n)) out.push(p.name || f.name || 'A friend');
+  }
+  return out;
+}
+const heartedNote = (code, id, note) => { const h = state.hearts[code + ':' + id]; return !!(h && h.on && h.n === noteKey(note)); };
 
 // Which friends have this show: matched by id, or by title when one of you has the AniList version.
 function friendProfile(code) {
@@ -1183,10 +1211,19 @@ function drawFriendNotes(list) {
   if (!box) return;
   const shown = list.slice(0, 3);
   box.innerHTML = shown.map(({ f, p, hit }, i) => `
-    <button type="button" class="fnbubble slot${i}" data-who="${esc(p.name || f.name || 'Friend')}" data-note="${esc(hit.note)}">
-      <span class="avatar xs" style="--h:${(hue(f.code) + i * 137) % 360}">${initials(p.name || f.name) || '?'}</span><span class="fntext">${esc(hit.note)}</span>
+    <button type="button" class="fnbubble slot${i}${heartedNote(f.code, hit.id, hit.note) ? ' liked' : ''}" data-who="${esc(p.name || f.name || 'Friend')}" data-note="${esc(hit.note)}" data-code="${esc(f.code)}" data-id="${esc(hit.id)}">
+      <span class="avatar xs" style="--h:${(hue(f.code) + i * 137) % 360}">${initials(p.name || f.name) || '?'}</span><span class="fntext">${esc(hit.note)}</span><span class="fnheart" role="button" aria-label="Like note">${HEART}</span>
     </button>`).join('');
-  box.querySelectorAll('.fnbubble').forEach(b => b.addEventListener('click', () => {
+  box.querySelectorAll('.fnbubble').forEach(b => b.addEventListener('click', e => {
+    if (e.target.closest('.fnheart')) {
+      const k = b.dataset.code + ':' + b.dataset.id;
+      const on = !b.classList.contains('liked');
+      state.hearts[k] = { on, t: Date.now(), n: noteKey(b.dataset.note) };
+      b.classList.toggle('liked', on);
+      save();
+      if (on && !syncCfg.profileId) toast('Turn on GitHub sync so your friend sees it');
+      return;
+    }
     const open = b.classList.toggle('open');
     box.querySelectorAll('.fnbubble').forEach(o => { if (o !== b) o.classList.remove('open'); });
     b.querySelector('.fntext').textContent = open ? `${b.dataset.who}: ${b.dataset.note}` : b.dataset.note;
@@ -1991,7 +2028,9 @@ function profileOf(s) {
   const stats = { week: Math.round(st.week), month: Math.round(st.month), year: Math.round(st.year), streak: st.streak, genres: st.genres };
   const SC = { watched: 'w', watching: 'a', plan: 'p' };
   const lib = Object.values(s.items).map(it => [it.id, SC[it.status] || 'p', it.myRating == null ? 0 : it.myRating, it.title.slice(0, 80), it.note || '', it.poster || '']);
-  return { app: 'anilog-profile', version: 1, name: s.name || syncCfg.login || 'AniLog user', top5, watching, activity, recs, stats, lib,
+  const hearts = Object.entries(s.hearts || {}).filter(([, v]) => v.on).sort((x, y) => y[1].t - x[1].t).slice(0, 300)
+    .map(([k, v]) => { const [to, id] = k.split(':'); return [to, id, v.n]; });
+  return { app: 'anilog-profile', version: 1, name: s.name || syncCfg.login || 'AniLog user', top5, watching, activity, recs, stats, lib, hearts,
     watchedCount: Object.values(s.items).filter(i => i.status === 'watched').length };
 }
 
@@ -2054,7 +2093,9 @@ async function fetchFriend(code) {
   const LS = { w: 'watched', a: 'watching', p: 'plan' };
   const lib = (Array.isArray(p.lib) ? p.lib : []).filter(e => Array.isArray(e) && /^(tt|al)\d+$/.test(e[0]) && LS[e[1]]).slice(0, 5000)
     .map(e => ({ id: e[0], status: LS[e[1]], rating: Number.isInteger(e[2]) && e[2] >= 1 && e[2] <= 10 ? e[2] : null, title: String(e[3] || ''), note: String(e[4] || '').slice(0, NOTE_MAX), poster: cleanPoster(e[5]) }));
-  return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching), activity, recs, stats, lib,
+  const hearts = (Array.isArray(p.hearts) ? p.hearts : []).filter(h => Array.isArray(h) && typeof h[0] === 'string' && /^(tt|al)\d+$/.test(h[1]) && typeof h[2] === 'string').slice(0, 300)
+    .map(h => [h[0], h[1], h[2]]);
+  return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching), activity, recs, stats, lib, hearts,
     watchedCount: Number(p.watchedCount) || 0, updatedAt: Number(p.updatedAt) || 0 };
 }
 
@@ -2080,7 +2121,7 @@ async function loadFriend(code, force = false) {
   const rt = parseRoute().name;
   const typing = document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   if (rt === 'library' && !typing && JSON.stringify((friendProfile(code) || {}).lib || null) !== beforeLib) render();
-  if (parseRoute().name === 'title') drawFriendsSeen();
+  if (parseRoute().name === 'title') { drawFriendsSeen(); if (!$('#noteinput')) drawNote(); }
   if (parseRoute().name === 'friend' && parseRoute().code === code) drawFriendPage(code);
 }
 
@@ -2540,7 +2581,7 @@ async function gh(path, opts = {}, token = syncCfg.token) {
 }
 
 function syncPayload(s) {
-  return JSON.stringify({ app: 'anilog', version: 2, name: s.name, friends: s.friends, sent: s.sent, dismissed: s.dismissed, hidden: s.hidden, items: s.items, deleted: s.deleted, rank: s.rank, rankAt: s.rankAt }, null, 1);
+  return JSON.stringify({ app: 'anilog', version: 2, name: s.name, friends: s.friends, sent: s.sent, dismissed: s.dismissed, hidden: s.hidden, hearts: s.hearts, items: s.items, deleted: s.deleted, rank: s.rank, rankAt: s.rankAt }, null, 1);
 }
 
 // Merge two libraries: newest change wins per title, deletions win over older edits.
@@ -2553,6 +2594,8 @@ function mergeStates(a, b, keepLocalRank = false, dirtyIds = {}) {
   for (const src of [a, b]) for (const r of src.sent || []) sent.set(r.to + r.id, r);
   out.sent = [...sent.values()].sort((x, y) => x.at - y.at).slice(-40);
   out.dismissed = { ...(b.dismissed || {}), ...(a.dismissed || {}) };
+  out.hearts = {};
+  for (const src of [a, b]) for (const [k, v] of Object.entries(src.hearts || {})) if (!out.hearts[k] || v.t > out.hearts[k].t) out.hearts[k] = v;
   out.hidden = {};
   for (const src of [a, b]) for (const [k, v] of Object.entries(src.hidden || {})) if (!out.hidden[k] || v.t > out.hidden[k].t) out.hidden[k] = v;
   for (const src of [a, b]) for (const [id, t] of Object.entries(src.deleted)) out.deleted[id] = Math.max(out.deleted[id] || 0, t);

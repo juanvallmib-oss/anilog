@@ -536,6 +536,18 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 @keyframes drift1 { 0%, 100% { transform: translate(0, 0); } 33% { transform: translate(-4px, 5px); } 66% { transform: translate(5px, -4px); } }
 @keyframes drift2 { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(-6px, -5px); } }
 @media (prefers-reduced-motion: reduce) { .fnbubble { animation: none !important; } }
+/* note hearts: hidden until a bubble is open, a small mark once liked */
+.fnheart { display: none; flex: none; width: 18px; height: 18px; margin: 0 -4px 0 2px; align-items: center; justify-content: center; }
+.fnheart svg, .nlikes svg { width: 14px; height: 14px; fill: none; stroke: rgba(242, 242, 245, 0.7); stroke-width: 2; }
+.fnbubble.open .fnheart, .fnbubble.liked .fnheart { display: flex; }
+.fnbubble.liked .fnheart svg { fill: #ff5d7a; stroke: #ff5d7a; }
+.fnbubble.liked:not(.open) .fnheart { width: 12px; margin-left: 0; }
+.fnbubble.liked:not(.open) .fnheart svg { width: 10px; height: 10px; }
+.nlikes {
+  position: absolute; right: -10px; top: -8px; z-index: 1; display: flex; align-items: center; gap: 2px; padding: 3px 6px; border: 0; border-radius: 10px;
+  background: #ff5d7a; color: #fff; font: inherit; font-size: 10.5px; font-weight: 700; line-height: 1; cursor: pointer; box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4);
+}
+.nlikes svg { width: 10px; height: 10px; fill: #fff; stroke: none; }
 
 /* folded bios */
 #plottext { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
