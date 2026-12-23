@@ -1,0 +1,990 @@
+'use strict';
+
+const API = 'https://www.omdbapi.com/';
+const STORE_KEY = 'anilog.v1';
+const CACHE_PREFIX = 'anilog.cache.';
+const CACHE_TTL = 24 * 60 * 60 * 1000;
+const STATUSES = [
+  { key: 'plan', label: 'Plan to watch' },
+  { key: 'watching', label: 'Watching' },
+  { key: 'watched', label: 'Watched' },
+];
+const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Watched' };
+const TABS = { library: 'Library', rank: 'Ranking', search: 'Search', settings: 'Settings' };
+
+const view = document.getElementById('view');
+const titleEl = document.getElementById('title');
+const backBtn = document.getElementById('back');
+const $ = (sel, root = document) => root.querySelector(sel);
+
+/* ---------------- utils ---------------- */
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function num(x) {
+  const n = parseFloat(x);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+function fmt(n) { return n == null ? '–' : n.toFixed(1); }
+function rClass(n) {
+  if (n == null) return 'rna';
+  if (n >= 9) return 'r9';
+  if (n >= 8) return 'r8';
+  if (n >= 7) return 'r7';
+  if (n >= 6) return 'r6';
+  if (n >= 5) return 'r5';
+  return 'r4';
+}
+function pill(n) { return `<span class="pill ${rClass(n)}">${fmt(n)}</span>`; }
+function posterHTML(src, cls = '') {
+  return `<div class="poster ${cls}">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : ''}</div>`;
+}
+function cleanPoster(p) { return typeof p === 'string' && /^https?:\/\//.test(p) ? p : ''; }
+function avg(eps) {
+  const r = eps.map(e => e.r).filter(v => v != null);
+  return r.length ? r.reduce((a, b) => a + b, 0) / r.length : null;
+}
+function fmtDate(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || '');
+  if (!m) return '';
+  const d = new Date(+m[1], +m[2] - 1, +m[3]);
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+let toastTimer;
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 2200);
+}
+// Two-tap confirm on a button: first tap arms it, second tap runs fn.
+function confirmTap(btn, armedText, fn) {
+  btn.addEventListener('click', () => {
+    if (btn.dataset.armed) { fn(); return; }
+    const orig = btn.textContent;
+    btn.dataset.armed = '1';
+    btn.textContent = armedText;
+    setTimeout(() => {
+      if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = orig; }
+    }, 3000);
+  });
+}
+// Hide broken poster images so the grey placeholder shows instead.
+document.addEventListener('error', e => {
+  if (e.target && e.target.tagName === 'IMG') e.target.style.visibility = 'hidden';
+}, true);
+
+/* ---------------- state ---------------- */
+
+function normalizeState(s) {
+  const out = { apiKey: '', items: {}, rank: [] };
+  if (!s || typeof s !== 'object') return out;
+  if (typeof s.apiKey === 'string') out.apiKey = s.apiKey.trim();
+  if (s.items && typeof s.items === 'object') {
+    for (const [id, it] of Object.entries(s.items)) {
+      if (!/^tt\d+$/.test(id) || !it || typeof it !== 'object') continue;
+      const eps = {};
+      if (it.eps && typeof it.eps === 'object') {
+        for (const k of Object.keys(it.eps)) if (/^\d+x\d+$/.test(k) && it.eps[k]) eps[k] = true;
+      }
+      const r = Number(it.myRating);
+      out.items[id] = {
+        id,
+        title: typeof it.title === 'string' && it.title ? it.title : id,
+        year: typeof it.year === 'string' ? it.year : '',
+        poster: cleanPoster(it.poster),
+        type: it.type === 'movie' ? 'movie' : 'series',
+        imdbRating: typeof it.imdbRating === 'string' ? it.imdbRating : 'N/A',
+        status: STATUS_LABEL[it.status] ? it.status : 'plan',
+        myRating: Number.isInteger(r) && r >= 1 && r <= 10 ? r : null,
+        addedAt: Number.isFinite(Number(it.addedAt)) && Number(it.addedAt) > 0 ? Number(it.addedAt) : Date.now(),
+        eps,
+      };
+    }
+  }
+  if (Array.isArray(s.rank)) out.rank = [...new Set(s.rank.filter(id => typeof id === 'string' && out.items[id]))];
+  syncRank(out);
+  return out;
+}
+
+// Rank holds exactly the watched items: drop others, append any missing.
+function syncRank(s) {
+  const watched = Object.values(s.items).filter(i => i.status === 'watched');
+  const ids = new Set(watched.map(i => i.id));
+  const rank = s.rank.filter(id => ids.has(id));
+  const inRank = new Set(rank);
+  watched.sort((a, b) => a.addedAt - b.addedAt).forEach(i => { if (!inRank.has(i.id)) rank.push(i.id); });
+  s.rank = rank;
+}
+
+// Insert a newly watched title by its rating (after everything rated equal or higher).
+function placeInRank(id) {
+  state.rank = state.rank.filter(x => x !== id);
+  const r = state.items[id].myRating;
+  let idx = state.rank.length;
+  if (r != null) {
+    const i = state.rank.findIndex(x => {
+      const o = state.items[x] && state.items[x].myRating;
+      return o == null || o < r;
+    });
+    if (i !== -1) idx = i;
+  }
+  state.rank.splice(idx, 0, id);
+}
+
+function loadState() {
+  try { return normalizeState(JSON.parse(localStorage.getItem(STORE_KEY))); }
+  catch { return normalizeState(null); }
+}
+function save() {
+  const str = JSON.stringify(state);
+  try { localStorage.setItem(STORE_KEY, str); return true; }
+  catch {
+    clearDiskCache();
+    try { localStorage.setItem(STORE_KEY, str); return true; }
+    catch { toast('Could not save — device storage is full'); return false; }
+  }
+}
+
+let state = loadState();
+
+/* ---------------- OMDb API + cache ---------------- */
+
+class ApiError extends Error {
+  constructor(message, kind) {
+    super(message);
+    this.kind = kind; // 'network' | 'notfound' | 'key' | 'limit' | 'other'
+  }
+}
+
+async function omdb(params, key = state.apiKey) {
+  if (!key) throw new ApiError('Add your OMDb API key in Settings first.', 'key');
+  const url = new URL(API);
+  url.searchParams.set('apikey', key);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
+  let res;
+  try { res = await fetch(url.toString()); }
+  catch { throw new ApiError('Network error — check your connection.', 'network'); }
+  let data;
+  // OMDb sends errors as JSON with non-200 codes (e.g. 401), so always parse the body.
+  try { data = await res.json(); }
+  catch { throw new ApiError(`Unexpected response from OMDb (HTTP ${res.status}).`, 'other'); }
+  if (!data || data.Response === 'False') {
+    const msg = (data && data.Error) || 'Unknown OMDb error.';
+    let kind = 'other';
+    if (/not found/i.test(msg)) kind = 'notfound';
+    else if (/api key/i.test(msg)) kind = 'key';
+    else if (/limit/i.test(msg)) kind = 'limit';
+    throw new ApiError(msg, kind);
+  }
+  return data;
+}
+
+const mem = new Map();
+function cacheRead(id) {
+  if (mem.has(id)) return mem.get(id);
+  try {
+    const e = JSON.parse(localStorage.getItem(CACHE_PREFIX + id));
+    if (e && e.d && e.s && typeof e.t === 'number') { mem.set(id, e); return e; }
+  } catch {}
+  return null;
+}
+function cacheWrite(id, e) {
+  mem.set(id, e);
+  const str = JSON.stringify(e);
+  try { localStorage.setItem(CACHE_PREFIX + id, str); }
+  catch {
+    clearDiskCache();
+    mem.set(id, e);
+    try { localStorage.setItem(CACHE_PREFIX + id, str); } catch {}
+  }
+}
+function clearDiskCache() {
+  const keys = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith(CACHE_PREFIX)) keys.push(k);
+  }
+  keys.forEach(k => localStorage.removeItem(k));
+  mem.clear();
+}
+
+async function loadTitle(id) {
+  const old = cacheRead(id);
+  if (old && Date.now() - old.t < CACHE_TTL) return old;
+  try {
+    const d = await omdb({ i: id, plot: 'full' });
+    const e = { t: Date.now(), d, s: {} };
+    cacheWrite(id, e);
+    return e;
+  } catch (err) {
+    if (old && err.kind === 'network') return old; // offline: use stale data
+    throw err;
+  }
+}
+
+function seasonCount(d) {
+  if (!d || d.Type !== 'series') return 0;
+  const n = parseInt(d.totalSeasons, 10);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 80) : 1;
+}
+
+function cleanEpisodes(list) {
+  const seen = new Set();
+  const out = [];
+  for (const ep of Array.isArray(list) ? list : []) {
+    const e = parseInt(ep.Episode, 10);
+    if (!Number.isFinite(e) || seen.has(e)) continue;
+    seen.add(e);
+    out.push({ e, t: ep.Title && ep.Title !== 'N/A' ? ep.Title : `Episode ${e}`, r: num(ep.imdbRating), d: ep.Released || '' });
+  }
+  return out.sort((a, b) => a.e - b.e);
+}
+
+async function mapLimit(arr, n, fn) {
+  let i = 0;
+  const workers = Array.from({ length: Math.min(n, arr.length) }, async () => {
+    while (i < arr.length) { const k = i++; await fn(arr[k]); }
+  });
+  await Promise.all(workers);
+}
+
+// Fetches any seasons not cached yet. Returns a list of error messages (empty if all fine).
+async function loadSeasons(id, e) {
+  const n = seasonCount(e.d);
+  const need = [];
+  for (let k = 1; k <= n; k++) if (!Array.isArray(e.s[k])) need.push(k);
+  const errors = [];
+  await mapLimit(need, 4, async k => {
+    try {
+      const r = await omdb({ i: id, Season: k });
+      e.s[k] = cleanEpisodes(r.Episodes);
+    } catch (err) {
+      if (err.kind === 'notfound') e.s[k] = [];
+      else errors.push(`Season ${k}: ${err.message}`);
+    }
+  });
+  if (need.length) cacheWrite(id, e);
+  return errors;
+}
+
+/* ---------------- router ---------------- */
+
+let renderToken = 0;
+let currentKey = null;
+let lastTab = 'library';
+let cameFromTab = false;
+const scrollPos = {};
+
+function parseRoute() {
+  const [name, arg] = location.hash.replace(/^#\/?/, '').split('/');
+  if (name === 'title' && /^tt\d+$/.test(arg || '')) return { name: 'title', id: arg };
+  if (TABS[name]) return { name };
+  return { name: 'library' };
+}
+
+function render() {
+  const r = parseRoute();
+  const key = r.name === 'title' ? 'title/' + r.id : r.name;
+  if (currentKey && currentKey !== key) scrollPos[currentKey] = window.scrollY;
+  if (r.name === 'title') {
+    if (currentKey !== key) cameFromTab = currentKey !== null && !currentKey.startsWith('title/');
+  } else {
+    lastTab = r.name;
+  }
+  currentKey = key;
+  const token = ++renderToken;
+
+  const activeTab = r.name === 'title' ? lastTab : r.name;
+  document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === activeTab));
+  backBtn.hidden = r.name !== 'title';
+  titleEl.textContent = r.name === 'title' ? '' : TABS[r.name];
+
+  if (r.name === 'title') { viewTitle(r.id, token); window.scrollTo(0, 0); return; }
+  ({ library: viewLibrary, rank: viewRank, search: viewSearch, settings: viewSettings })[r.name]();
+  window.scrollTo(0, scrollPos[key] || 0);
+}
+
+backBtn.addEventListener('click', () => {
+  if (cameFromTab) history.back();
+  else location.hash = '#/' + lastTab;
+});
+window.addEventListener('hashchange', render);
+
+function keyNeeded() {
+  return `<div class="empty"><p>To search and see IMDb ratings, add your free OMDb API key.</p><a class="btn" href="#/settings">Open Settings</a></div>`;
+}
+
+/* ---------------- library ---------------- */
+
+let libFilter = 'all';
+let libSort = 'added';
+
+function sortItems(list, how) {
+  const byNull = (a, b, f) => {
+    const x = f(a), y = f(b);
+    if (x == null && y == null) return 0;
+    if (x == null) return 1;
+    if (y == null) return -1;
+    return y - x;
+  };
+  const l = list.slice();
+  if (how === 'mine') l.sort((a, b) => byNull(a, b, i => i.myRating) || b.addedAt - a.addedAt);
+  else if (how === 'imdb') l.sort((a, b) => byNull(a, b, i => num(i.imdbRating)) || b.addedAt - a.addedAt);
+  else if (how === 'title') l.sort((a, b) => a.title.localeCompare(b.title));
+  else l.sort((a, b) => b.addedAt - a.addedAt);
+  return l;
+}
+
+function itemRow(i, extra = '') {
+  return `<a class="row" href="#/title/${i.id}">
+    ${posterHTML(i.poster)}
+    <div class="meta">
+      <div class="name">${esc(i.title)}</div>
+      <div class="sub">${esc([i.year, STATUS_LABEL[i.status]].filter(Boolean).join(' · '))}</div>
+      <div class="scores"><span class="lbl">IMDb</span>${pill(num(i.imdbRating))}<span class="lbl">You</span><span class="mine">${i.myRating ?? '–'}</span></div>
+    </div>
+    ${extra}<span class="chev">›</span>
+  </a>`;
+}
+
+function viewLibrary() {
+  const items = Object.values(state.items);
+  const counts = { all: items.length, watching: 0, watched: 0, plan: 0 };
+  items.forEach(i => counts[i.status]++);
+  const list = sortItems(libFilter === 'all' ? items : items.filter(i => i.status === libFilter), libSort);
+  const filters = [['all', 'All'], ['watching', 'Watching'], ['watched', 'Watched'], ['plan', 'Plan']];
+  const sorts = [['added', 'Recently added'], ['mine', 'My rating'], ['imdb', 'IMDb rating'], ['title', 'Title']];
+
+  let body;
+  if (!items.length) {
+    body = `<div class="empty"><p>Your library is empty. Search for an anime to add it.</p><a class="btn" href="#/search">Search</a></div>`;
+  } else if (!list.length) {
+    body = `<div class="empty"><p>Nothing in this list yet.</p></div>`;
+  } else {
+    body = `<div class="list">${list.map(i => itemRow(i)).join('')}</div>`;
+  }
+
+  view.innerHTML = `
+    <div class="seg">${filters.map(([k, l]) => `<button type="button" data-filter="${k}" class="${k === libFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
+    ${items.length ? `<div class="toolbar"><span class="sub">${list.length} title${list.length === 1 ? '' : 's'}</span>
+      <select id="libsort" aria-label="Sort">${sorts.map(([k, l]) => `<option value="${k}" ${k === libSort ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
+    ${body}`;
+
+  view.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {
+    libFilter = b.dataset.filter;
+    viewLibrary();
+  }));
+  const sel = $('#libsort');
+  if (sel) sel.addEventListener('change', () => { libSort = sel.value; viewLibrary(); });
+}
+
+/* ---------------- ranking ---------------- */
+
+const GRIP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 12h14M5 16h14"/></svg>';
+
+function viewRank() {
+  const ids = state.rank;
+  if (!ids.length) {
+    view.innerHTML = `<div class="empty"><p>Mark titles as <strong>Watched</strong> and they’ll show up here so you can rank them.</p><a class="btn" href="#/library">Go to Library</a></div>`;
+    return;
+  }
+  view.innerHTML = `
+    <div class="toolbar"><span class="sub">Drag ≡ to reorder</span><button type="button" class="btn ghost small" id="sortrank">Sort by my rating</button></div>
+    <div class="list rank" id="ranklist">${ids.map((id, n) => {
+      const i = state.items[id];
+      return `<div class="row rrow" data-id="${id}">
+        <span class="rnum">${n + 1}</span>
+        ${posterHTML(i.poster)}
+        <a class="meta" href="#/title/${id}">
+          <div class="name">${esc(i.title)}</div>
+          <div class="scores"><span class="lbl">IMDb</span>${pill(num(i.imdbRating))}<span class="lbl">You</span><span class="mine">${i.myRating ?? '–'}</span></div>
+        </a>
+        <span class="handle" role="button" aria-label="Drag to reorder">${GRIP}</span>
+      </div>`;
+    }).join('')}</div>`;
+
+  confirmTap($('#sortrank'), 'Tap again to re-sort', () => {
+    const pos = new Map(state.rank.map((id, i) => [id, i]));
+    state.rank.sort((a, b) => {
+      const x = state.items[a].myRating, y = state.items[b].myRating;
+      if (x == null && y == null) return pos.get(a) - pos.get(b);
+      if (x == null) return 1;
+      if (y == null) return -1;
+      return y - x || pos.get(a) - pos.get(b);
+    });
+    save();
+    viewRank();
+    toast('Sorted by your rating');
+  });
+  enableDrag($('#ranklist'));
+}
+
+function enableDrag(list) {
+  list.addEventListener('pointerdown', e => {
+    const handle = e.target.closest('.handle');
+    if (!handle || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const row = handle.closest('.rrow');
+    e.preventDefault();
+
+    const rows = [...list.children];
+    const from = rows.indexOf(row);
+    const h = row.getBoundingClientRect().height;
+    const startY = e.clientY + window.scrollY;
+    const topEdge = document.getElementById('topbar').getBoundingClientRect().bottom + 60;
+    const bottomEdge = () => window.innerHeight - document.getElementById('tabs').offsetHeight - 60;
+    let lastY = e.clientY;
+    let to = from;
+    let raf = 0;
+
+    row.classList.add('dragging');
+    document.body.classList.add('dragging-active');
+    try { handle.setPointerCapture(e.pointerId); } catch {}
+
+    const update = () => {
+      const dy = lastY + window.scrollY - startY;
+      row.style.transform = `translateY(${dy}px)`;
+      to = Math.max(0, Math.min(rows.length - 1, from + Math.round(dy / h)));
+      rows.forEach((r, i) => {
+        if (r === row) return;
+        let shift = 0;
+        if (from < to && i > from && i <= to) shift = -h;
+        else if (from > to && i >= to && i < from) shift = h;
+        r.style.transform = shift ? `translateY(${shift}px)` : '';
+      });
+    };
+    const autoscroll = () => {
+      let v = 0;
+      if (lastY < topEdge) v = -Math.min(14, (topEdge - lastY) / 4 + 2);
+      else if (lastY > bottomEdge()) v = Math.min(14, (lastY - bottomEdge()) / 4 + 2);
+      if (v) {
+        const before = window.scrollY;
+        window.scrollBy(0, v);
+        if (window.scrollY !== before) update();
+      }
+      raf = requestAnimationFrame(autoscroll);
+    };
+    raf = requestAnimationFrame(autoscroll);
+
+    const move = ev => { lastY = ev.clientY; update(); };
+    const finish = commit => {
+      cancelAnimationFrame(raf);
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', cancel);
+      document.body.classList.remove('dragging-active');
+      if (commit && to !== from) {
+        const ids = rows.map(r => r.dataset.id);
+        const [moved] = ids.splice(from, 1);
+        ids.splice(to, 0, moved);
+        state.rank = ids;
+        save();
+      }
+      const y = window.scrollY;
+      viewRank();
+      window.scrollTo(0, y);
+    };
+    const up = () => finish(true);
+    const cancel = () => finish(false);
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', cancel);
+  });
+}
+
+/* ---------------- search ---------------- */
+
+const search = { q: '', type: '', results: [], total: 0, page: 0, error: '', loading: false, seq: 0 };
+
+function viewSearch() {
+  if (!state.apiKey) { view.innerHTML = keyNeeded(); return; }
+  const types = [['', 'All'], ['series', 'Series'], ['movie', 'Movies']];
+  view.innerHTML = `
+    <div class="searchbar"><input id="q" type="search" placeholder="Search anime, e.g. Frieren" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" value="${esc(search.q)}"></div>
+    <div class="seg" id="stype">${types.map(([k, l]) => `<button type="button" data-type="${k}" class="${k === search.type ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div id="sres"></div>`;
+
+  const q = $('#q');
+  let timer;
+  q.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => runSearch(q.value, 1), 400);
+  });
+  q.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { clearTimeout(timer); runSearch(q.value, 1); q.blur(); }
+  });
+  view.querySelectorAll('[data-type]').forEach(b => b.addEventListener('click', () => {
+    search.type = b.dataset.type;
+    view.querySelectorAll('[data-type]').forEach(x => x.classList.toggle('on', x === b));
+    clearTimeout(timer);
+    runSearch(q.value, 1);
+  }));
+  renderResults();
+}
+
+async function runSearch(raw, page) {
+  const q = raw.trim();
+  const seq = ++search.seq;
+  if (page === 1) { search.q = q; search.results = []; search.total = 0; search.page = 0; }
+  search.error = '';
+  if (q.length < 2) { search.loading = false; renderResults(); return; }
+  search.loading = true;
+  renderResults();
+  try {
+    const params = { s: q, page };
+    if (search.type) params.type = search.type;
+    const data = await omdb(params);
+    if (seq !== search.seq) return;
+    const seen = new Set(search.results.map(r => r.imdbID));
+    for (const r of data.Search || []) {
+      if ((r.Type === 'series' || r.Type === 'movie') && /^tt\d+$/.test(r.imdbID) && !seen.has(r.imdbID)) {
+        seen.add(r.imdbID);
+        search.results.push(r);
+      }
+    }
+    search.total = parseInt(data.totalResults, 10) || 0;
+    search.page = page;
+  } catch (err) {
+    if (seq !== search.seq) return;
+    if (err.kind === 'notfound') search.page = page;
+    else if (/too many results/i.test(err.message)) search.error = 'Too many matches — type a bit more.';
+    else search.error = err.message;
+  }
+  search.loading = false;
+  renderResults();
+}
+
+function renderResults() {
+  const box = $('#sres');
+  if (!box) return;
+  const s = search;
+  let html = '';
+  if (s.error) html += `<div class="notice err">${esc(s.error)}</div>`;
+  if (s.results.length) {
+    html += `<div class="list">${s.results.map(r => {
+      const lib = state.items[r.imdbID];
+      const poster = cleanPoster(r.Poster);
+      return `<a class="row" href="#/title/${r.imdbID}">
+        ${posterHTML(poster)}
+        <div class="meta"><div class="name">${esc(r.Title)}</div><div class="sub">${esc([r.Year, r.Type === 'movie' ? 'Movie' : 'Series'].filter(Boolean).join(' · '))}</div></div>
+        ${lib ? `<span class="badge">${STATUS_LABEL[lib.status]}</span>` : ''}<span class="chev">›</span>
+      </a>`;
+    }).join('')}</div>`;
+    if (s.page * 10 < s.total) {
+      html += `<div class="more"><button type="button" class="btn ghost" id="loadmore" ${s.loading ? 'disabled' : ''}>${s.loading ? 'Loading…' : 'Load more'}</button></div>`;
+    }
+  } else if (s.loading) {
+    html += `<div class="loading">Searching…</div>`;
+  } else if (s.q.length >= 2 && !s.error && s.page) {
+    html += `<div class="empty"><p>No results for “${esc(s.q)}”. Try the English or Japanese title.</p></div>`;
+  } else if (!s.q) {
+    html += `<p class="hint">Search by title. Results come from IMDb.</p>`;
+  }
+  box.innerHTML = html;
+  const more = $('#loadmore');
+  if (more) more.addEventListener('click', () => runSearch(s.q, s.page + 1));
+}
+
+/* ---------------- title detail ---------------- */
+
+let detail = null;
+
+function snapshotFrom(d) {
+  return {
+    title: d.Title || '',
+    year: d.Year && d.Year !== 'N/A' ? d.Year : '',
+    poster: cleanPoster(d.Poster),
+    type: d.Type === 'movie' ? 'movie' : 'series',
+    imdbRating: d.imdbRating || 'N/A',
+  };
+}
+
+function refreshSnapshot(id, d) {
+  const it = state.items[id];
+  if (!it) return;
+  Object.assign(it, snapshotFrom(d));
+  save();
+}
+
+// Returns the library item, creating it if needed. `created` tells the caller it is new.
+function ensureItem(id, status) {
+  if (state.items[id]) return { it: state.items[id], created: false };
+  if (!detail || detail.id !== id || !detail.d) return { it: null, created: false };
+  const it = { id, ...snapshotFrom(detail.d), status, myRating: null, addedAt: Date.now(), eps: {} };
+  state.items[id] = it;
+  return { it, created: true };
+}
+
+function setStatus(id, status) {
+  const { it, created } = ensureItem(id, status);
+  if (!it) return;
+  const was = created ? null : it.status;
+  it.status = status;
+  if (status === 'watched' && was !== 'watched') placeInRank(id);
+  syncRank(state);
+  save();
+  if (created) toast(`Added to ${STATUS_LABEL[status]}`);
+}
+
+function setRating(id, n) {
+  const { it, created } = ensureItem(id, 'watched');
+  if (!it) return;
+  it.myRating = it.myRating === n && !created ? null : n;
+  if (created) placeInRank(id);
+  syncRank(state);
+  save();
+  if (created) toast('Added to Watched');
+}
+
+function removeItem(id) {
+  delete state.items[id];
+  syncRank(state);
+  save();
+  toast('Removed from library');
+}
+
+async function viewTitle(id, token) {
+  const cached = cacheRead(id);
+  detail = { id, e: cached, d: cached ? cached.d : null, season: null, loadingSeasons: false, seasonErrors: [], error: '' };
+  const lib = state.items[id];
+
+  if (detail.d || lib) drawDetail();
+  else view.innerHTML = '<div class="loading">Loading…</div>';
+
+  if (!state.apiKey) {
+    if (!detail.d && !lib) view.innerHTML = keyNeeded();
+    return;
+  }
+  try {
+    const e = await loadTitle(id);
+    if (token !== renderToken) return;
+    detail.e = e;
+    detail.d = e.d;
+    refreshSnapshot(id, e.d);
+    if (e.d.Type === 'series') detail.loadingSeasons = true;
+    drawDetail();
+    if (e.d.Type === 'series') {
+      const errors = await loadSeasons(id, e);
+      if (token !== renderToken) return;
+      detail.loadingSeasons = false;
+      detail.seasonErrors = errors;
+      drawEpisodes();
+    }
+  } catch (err) {
+    if (token !== renderToken) return;
+    detail.loadingSeasons = false;
+    if (detail.d || state.items[id]) { detail.error = err.message; drawDetail(); }
+    else view.innerHTML = `<div class="notice err">${esc(err.message)}</div>`;
+  }
+}
+
+function detailInfo() {
+  const d = detail.d;
+  if (d) {
+    return {
+      title: d.Title, year: d.Year, poster: cleanPoster(d.Poster), type: d.Type === 'movie' ? 'movie' : 'series',
+      imdb: num(d.imdbRating), votes: d.imdbVotes, genre: d.Genre, runtime: d.Runtime, plot: d.Plot,
+    };
+  }
+  const i = state.items[detail.id];
+  return { title: i.title, year: i.year, poster: i.poster, type: i.type, imdb: num(i.imdbRating) };
+}
+
+function drawDetail() {
+  const info = detailInfo();
+  const ok = v => v && v !== 'N/A';
+  view.innerHTML = `
+    <section class="hero">
+      ${posterHTML(info.poster, 'big')}
+      <div class="hmeta">
+        <h2>${esc(info.title)}</h2>
+        <div class="sub">${esc([info.year, info.type === 'movie' ? 'Movie' : 'Series', info.runtime].filter(ok).join(' · '))}</div>
+        ${ok(info.genre) ? `<div class="sub">${esc(info.genre)}</div>` : ''}
+        <div class="imdbbox">${pill(info.imdb)}<div><div class="lbl">IMDb rating</div>${ok(info.votes) ? `<div class="sub">${esc(info.votes)} votes</div>` : `<div class="sub">${info.imdb == null ? 'Not rated yet' : ''}</div>`}</div></div>
+      </div>
+    </section>
+    ${detail.error ? `<div class="notice err">${esc(detail.error)}${detail.d || state.items[detail.id] ? ' Showing saved info.' : ''}</div>` : ''}
+    <section class="card" id="controls"></section>
+    ${ok(info.plot) ? `<section class="card plot"><p>${esc(info.plot)}</p></section>` : ''}
+    ${info.type === 'series' ? '<section id="eps"></section>' : ''}
+    <p class="foot"><a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a></p>`;
+
+  const controls = $('#controls');
+  controls.addEventListener('click', e => {
+    const id = detail.id;
+    const s = e.target.closest('[data-status]');
+    const r = e.target.closest('[data-rate]');
+    if (s) { setStatus(id, s.dataset.status); drawControls(); }
+    else if (r) { setRating(id, Number(r.dataset.rate)); drawControls(); }
+  });
+  drawControls();
+
+  const eps = $('#eps');
+  if (eps) {
+    eps.addEventListener('click', onEpisodesClick);
+    drawEpisodes();
+  }
+}
+
+function drawControls() {
+  const box = $('#controls');
+  if (!box) return;
+  const id = detail.id;
+  const lib = state.items[id];
+  const canAdd = !!(lib || detail.d);
+  box.hidden = !canAdd;
+  if (!canAdd) return;
+  const mine = lib ? lib.myRating : null;
+  const rankIdx = lib && lib.status === 'watched' ? state.rank.indexOf(id) : -1;
+  box.innerHTML = `
+    <div class="seg">${STATUSES.map(s => `<button type="button" data-status="${s.key}" class="${lib && lib.status === s.key ? 'on' : ''}">${s.label}</button>`).join('')}</div>
+    <div class="ratehead"><span class="lbl">Your rating</span><span class="mine big">${mine ? mine + ' / 10' : 'Not rated'}</span></div>
+    <div class="rate">${Array.from({ length: 10 }, (_, i) => i + 1).map(n =>
+      `<button type="button" data-rate="${n}" class="${mine && n <= mine ? 'on' : ''} ${mine === n ? 'cur' : ''}" aria-label="Rate ${n}">${n}</button>`).join('')}</div>
+    ${lib ? `<div class="ctl-foot"><span class="sub">${rankIdx >= 0 ? `Ranked #${rankIdx + 1} of ${state.rank.length}` : 'In your library'}</span><button type="button" class="link danger" id="remove">Remove</button></div>`
+          : `<p class="sub" style="margin:12px 0 0">Pick a status or rating to add it to your library.</p>`}`;
+  const rm = $('#remove');
+  if (rm) confirmTap(rm, 'Tap again to remove', () => { removeItem(id); drawControls(); drawEpisodes(); });
+}
+
+const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function availableSeasons() {
+  const e = detail.e;
+  if (!e || !detail.d) return [];
+  const out = [];
+  for (let k = 1; k <= seasonCount(detail.d); k++) if (Array.isArray(e.s[k]) && e.s[k].length) out.push(k);
+  return out;
+}
+
+function drawEpisodes() {
+  const box = $('#eps');
+  if (!box) return;
+  if (!detail.d) {
+    box.innerHTML = state.apiKey ? '' : `<div class="card muted">Add your OMDb key in Settings to load episode ratings.</div>`;
+    return;
+  }
+  const seasons = availableSeasons();
+  const errs = detail.seasonErrors;
+  const errHTML = errs.length ? `<div class="notice err">Some seasons didn’t load: ${esc(errs.slice(0, 3).join(' · '))}${errs.length > 3 ? ' …' : ''}</div>` : '';
+
+  if (!seasons.length) {
+    let msg = 'No episode data on IMDb for this title.';
+    if (detail.loadingSeasons) msg = 'Loading episode ratings…';
+    box.innerHTML = `<h3 class="sec">Episodes</h3>${errs.length ? errHTML : `<div class="card muted">${msg}</div>`}`;
+    return;
+  }
+  if (!seasons.includes(detail.season)) detail.season = seasons[0];
+  const sel = detail.season;
+  const s = detail.e.s;
+  const eps = s[sel];
+  const lib = state.items[detail.id];
+  const watchedIn = eps.filter(ep => lib && lib.eps[`${sel}x${ep.e}`]).length;
+  const allAvg = avg(seasons.flatMap(k => s[k]));
+  const maxLen = Math.max(...seasons.map(k => s[k].length));
+  const cols = Array.from({ length: maxLen }, (_, i) => i + 1);
+
+  box.innerHTML = `
+    <h3 class="sec">Episode ratings</h3>
+    <p class="hint">${seasons.length} season${seasons.length === 1 ? '' : 's'} · ${seasons.reduce((n, k) => n + s[k].length, 0)} episodes · average ${fmt(allAvg)}${detail.loadingSeasons ? ' · loading more…' : ''}</p>
+    ${errHTML}
+    <div class="heat-wrap"><table class="heat">
+      <thead><tr><th></th>${cols.map(c => `<th>${c}</th>`).join('')}</tr></thead>
+      <tbody>${seasons.map(k => `<tr><th><button type="button" data-season="${k}" class="${k === sel ? 'on' : ''}">S${k}</button></th>${cols.map(c => {
+        const ep = s[k][c - 1];
+        return ep ? `<td class="${rClass(ep.r)}" data-season="${k}" title="S${k} E${ep.e}">${ep.r == null ? '' : ep.r.toFixed(1)}</td>` : '<td class="blank"></td>';
+      }).join('')}</tr>`).join('')}</tbody>
+    </table></div>
+    ${seasons.length > 1 ? `<div class="chips">${seasons.map(k => `<button type="button" data-season="${k}" class="${k === sel ? 'on' : ''}">Season ${k}</button>`).join('')}</div>` : ''}
+    <div class="season-head">
+      <div><strong>Season ${sel}</strong> <span class="sub">· avg ${fmt(avg(eps))}${lib ? ` · ${watchedIn}/${eps.length} seen` : ''}</span></div>
+      <button type="button" class="link" id="markseason">${eps.length && watchedIn === eps.length ? 'Unmark all' : 'Mark all seen'}</button>
+    </div>
+    <div class="list">${eps.map(ep => {
+      const k = `${sel}x${ep.e}`;
+      const seen = !!(lib && lib.eps[k]);
+      const date = fmtDate(ep.d);
+      return `<div class="row ep ${seen ? 'done' : ''}">
+        <button type="button" class="tick ${seen ? 'on' : ''}" data-ep="${k}" aria-label="Mark episode ${ep.e} seen">${CHECK}</button>
+        <div class="meta"><div class="name"><span class="epn">E${ep.e}</span>${esc(ep.t)}</div>${date ? `<div class="sub">${esc(date)}</div>` : ''}</div>
+        ${pill(ep.r)}
+      </div>`;
+    }).join('')}</div>`;
+}
+
+function onEpisodesClick(e) {
+  const seasonBtn = e.target.closest('[data-season]');
+  if (seasonBtn) {
+    detail.season = Number(seasonBtn.dataset.season);
+    drawEpisodes();
+    const head = $('.season-head');
+    if (head && seasonBtn.tagName === 'TD') head.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  const tick = e.target.closest('[data-ep]');
+  const mark = e.target.closest('#markseason');
+  if (!tick && !mark) return;
+  const { it, created } = ensureItem(detail.id, 'watching');
+  if (!it) return;
+  if (tick) {
+    const k = tick.dataset.ep;
+    if (it.eps[k]) delete it.eps[k]; else it.eps[k] = true;
+  } else {
+    const sel = detail.season;
+    const keys = detail.e.s[sel].map(ep => `${sel}x${ep.e}`);
+    const all = keys.every(k => it.eps[k]);
+    keys.forEach(k => { if (all) delete it.eps[k]; else it.eps[k] = true; });
+  }
+  save();
+  if (created) { toast('Added to Watching'); drawControls(); }
+  drawEpisodes();
+}
+
+/* ---------------- settings ---------------- */
+
+function viewSettings() {
+  const items = Object.values(state.items);
+  view.innerHTML = `
+    <section class="card">
+      <h3>IMDb ratings</h3>
+      <p class="sub">Ratings come from IMDb through the free OMDb API. Get a free key, open the activation link they email you, then paste the key here.</p>
+      <p><a href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener">Get a free OMDb key ↗</a></p>
+      <div class="field">
+        <input id="key" type="text" placeholder="Your API key" value="${esc(state.apiKey)}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button type="button" class="btn" id="savekey">Save</button>
+      </div>
+      <p class="sub" id="keystatus">${state.apiKey ? 'Key saved.' : 'No key yet.'}</p>
+    </section>
+
+    <section class="card">
+      <h3>Backup</h3>
+      <p class="sub">Your library is stored on this device only. Export a backup now and then so you don’t lose it.</p>
+      <div class="btnrow">
+        <button type="button" class="btn" id="export">Export backup</button>
+        <label class="btn ghost filelabel">Import backup<input type="file" id="file" accept=".json,application/json"></label>
+      </div>
+      <div id="importbox"></div>
+    </section>
+
+    <section class="card">
+      <h3>Install on iPhone</h3>
+      <p class="sub">Open this page in Safari, tap the Share button, then <strong>Add to Home Screen</strong>. AniLog then opens full-screen like a regular app.</p>
+    </section>
+
+    <section class="card">
+      <h3>Cached data</h3>
+      <p class="sub">IMDb info is cached for 24 hours so it loads fast and works offline.</p>
+      <div class="btnrow"><button type="button" class="btn ghost" id="clearcache">Clear cache</button></div>
+    </section>
+
+    <p class="foot">${items.length} titles · ${items.filter(i => i.status === 'watched').length} watched</p>`;
+
+  const keyInput = $('#key');
+  const status = $('#keystatus');
+  const saveBtn = $('#savekey');
+  saveBtn.addEventListener('click', async () => {
+    const k = keyInput.value.trim();
+    if (!k) {
+      state.apiKey = '';
+      save();
+      status.className = 'sub';
+      status.textContent = 'Key removed.';
+      return;
+    }
+    saveBtn.disabled = true;
+    status.className = 'sub';
+    status.textContent = 'Checking key…';
+    try {
+      await omdb({ i: 'tt0388629' }, k);
+      state.apiKey = k;
+      save();
+      status.className = 'sub ok';
+      status.textContent = 'Key works. You’re all set.';
+    } catch (err) {
+      if (err.kind === 'key') {
+        status.className = 'sub bad';
+        status.textContent = `OMDb rejected this key (“${err.message}”). If you just signed up, open the activation link in your email first.`;
+      } else {
+        state.apiKey = k;
+        save();
+        status.className = 'sub bad';
+        status.textContent = `Saved, but couldn’t verify it: ${err.message}`;
+      }
+    }
+    saveBtn.disabled = false;
+  });
+
+  $('#export').addEventListener('click', exportBackup);
+  $('#file').addEventListener('change', onImportFile);
+  confirmTap($('#clearcache'), 'Tap again to clear', () => {
+    clearDiskCache();
+    toast('Cache cleared');
+    viewSettings();
+  });
+}
+
+async function exportBackup() {
+  const data = { app: 'anilog', version: 1, exportedAt: new Date().toISOString(), items: state.items, rank: state.rank };
+  const name = `anilog-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const json = JSON.stringify(data, null, 2);
+  try {
+    const file = new File([json], name, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file], title: 'AniLog backup' });
+      return;
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+  }
+  const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function onImportFile(e) {
+  const input = e.target;
+  const file = input.files && input.files[0];
+  input.value = '';
+  if (!file) return;
+  const box = $('#importbox');
+  const reader = new FileReader();
+  reader.onload = () => {
+    let parsed;
+    try { parsed = JSON.parse(reader.result); } catch { parsed = null; }
+    const next = parsed && typeof parsed === 'object'
+      ? normalizeState({ apiKey: state.apiKey, items: parsed.items, rank: parsed.rank })
+      : null;
+    const n = next ? Object.keys(next.items).length : 0;
+    if (!n) {
+      box.innerHTML = `<p class="sub bad">That file isn’t an AniLog backup (no titles found).</p>`;
+      return;
+    }
+    box.innerHTML = `<p class="sub">Replace your current library (${Object.keys(state.items).length} titles) with ${n} titles from the backup?</p>
+      <div class="btnrow"><button type="button" class="btn danger" id="doimport">Replace</button><button type="button" class="btn ghost" id="cancelimport">Cancel</button></div>`;
+    $('#doimport').addEventListener('click', () => {
+      state = next;
+      save();
+      toast(`Imported ${n} titles`);
+      viewSettings();
+    });
+    $('#cancelimport').addEventListener('click', () => { box.innerHTML = ''; });
+  };
+  reader.onerror = () => { box.innerHTML = `<p class="sub bad">Couldn’t read that file.</p>`; };
+  reader.readAsText(file);
+}
+
+/* ---------------- boot ---------------- */
+
+if (!location.hash) history.replaceState(null, '', '#/library');
+render();
+
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
