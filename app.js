@@ -16,6 +16,10 @@ const MIN_KEY = 'anilog.min';
 let MIN = false;
 try { MIN = localStorage.getItem(MIN_KEY) === '1'; } catch {}
 document.documentElement.classList.toggle('min', MIN);
+// Test paywall (owner only, this device): a popup after every tap. Nothing is ever charged.
+const PAY_KEY = 'anilog.paywall';
+let PAYWALL = false;
+try { PAYWALL = localStorage.getItem(PAY_KEY) === '1'; } catch {}
 const MANGA_LABEL = { plan: 'Plan to read', watching: 'Reading', watched: 'Read' };
 const isManga = it => !!it && it.type === 'manga';
 const stLabel = (it, st = it && it.status) => (isManga(it) ? MANGA_LABEL : STATUS_LABEL)[st];
@@ -1578,14 +1582,62 @@ function onEpisodesClick(e) {
 
 /* ---------------- settings ---------------- */
 
+const isOwner = () => { try { if (localStorage.getItem('anilog.owner') === '1') return true; } catch {} return syncCfg.login === OWNER_LOGIN; };
+
+// Backup unlock for the Tests card: tap the "Settings" title 5 times.
+let ownerTaps = [];
+titleEl.addEventListener('click', () => {
+  if (parseRoute().name !== 'settings' || isOwner()) return;
+  const now = Date.now();
+  ownerTaps = ownerTaps.filter(t => now - t < 2500).concat(now);
+  if (ownerTaps.length >= 5) {
+    ownerTaps = [];
+    try { localStorage.setItem('anilog.owner', '1'); } catch {}
+    toast('Tests unlocked on this phone');
+    viewSettings();
+  }
+});
+
+function showPaywall() {
+  if (!PAYWALL || document.querySelector('.paywall')) return;
+  const w = document.createElement('div');
+  w.className = 'paywall';
+  w.innerHTML = `<div class="paycard" role="dialog" aria-label="AniLog Pro">
+    <div class="payglow"></div>
+    <div class="paytag">AniLog Pro</div>
+    <h2>Unlock everything</h2>
+    <ul>
+      <li>Unlimited friends and notes</li>
+      <li>Watch order and airing alerts</li>
+      <li>Manga tracking</li>
+      <li>No more popups</li>
+    </ul>
+    <button type="button" class="btn paybuy">Start free trial</button>
+    <div class="sub payprice">Then $2.99 a month · cancel anytime</div>
+    <button type="button" class="link paylater">Not now</button>
+  </div>`;
+  document.body.appendChild(w);
+  requestAnimationFrame(() => w.classList.add('in'));
+  const close = () => { w.classList.remove('in'); setTimeout(() => w.remove(), 200); };
+  w.addEventListener('click', e => { if (e.target === w || e.target.closest('.paylater')) close(); });
+  w.querySelector('.paybuy').addEventListener('click', () => { close(); toast('Test paywall: nothing was charged'); });
+}
+// After every tap (but not on the paywall itself or its switch).
+document.addEventListener('click', e => {
+  if (!PAYWALL || e.target.closest('.paywall, #paytoggle')) return;
+  setTimeout(showPaywall, 300);
+});
+
 function viewSettings() {
   const items = Object.values(state.items);
-  const owner = syncCfg.login === OWNER_LOGIN;
+  const owner = isOwner();
   view.innerHTML = `${owner ? `
     <section class="card">
-      <div class="labrow"><div><h3>Minimal look</h3><p class="sub">Test version. Only changes this phone.</p></div>
+      <h3>Tests</h3><p class="sub">Only you see these, and they only change this phone.</p>
+      <div class="labrow" style="margin-top:12px"><div><div class="name">Minimal look</div>${MIN ? '<a class="sub" href="#/stats">Your stats ›</a>' : ''}</div>
         <button type="button" class="switch${MIN ? ' on' : ''}" id="mintoggle" role="switch" aria-checked="${MIN}" aria-label="Minimal look"><span></span></button></div>
-      ${MIN ? '<p><a href="#/stats">Your stats ›</a></p>' : ''}
+      <div class="labrow" style="margin-top:12px"><div><div class="name">Paywall popup</div><div class="sub">Shows after every tap. Nothing is charged.</div></div>
+        <button type="button" class="switch${PAYWALL ? ' on' : ''}" id="paytoggle" role="switch" aria-checked="${PAYWALL}" aria-label="Paywall popup"><span></span></button></div>
     </section>` : ''}
     <section class="card">
       <h3>IMDb ratings</h3>
@@ -1650,6 +1702,12 @@ function viewSettings() {
 
   const keyInput = $('#key');
   const status = $('#keystatus');
+  const pt = $('#paytoggle');
+  if (pt) pt.addEventListener('click', () => {
+    PAYWALL = !PAYWALL;
+    try { localStorage.setItem(PAY_KEY, PAYWALL ? '1' : '0'); } catch {}
+    viewSettings();
+  });
   const mt = $('#mintoggle');
   if (mt) mt.addEventListener('click', () => {
     MIN = !MIN;
