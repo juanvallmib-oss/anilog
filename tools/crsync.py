@@ -160,7 +160,12 @@ def main():
     s_out = sorted(series.values(), key=lambda x: x['t'])
     for x in s_out: x['e'].sort()
 
-    changed = s_out != (prev.get('s') or [])
+    # Only episodes count as a change (show subtitles can come back in a different order).
+    sig = lambda ss: sorted((x['t'], tuple(map(tuple, x['e']))) for x in ss)
+    for x in s_out:
+        old = next((y for y in prev.get('s') or [] if y['t'] == x['t']), None)
+        if old: x['st'] = (old.get('st') or []) + [t for t in x['st'] if t not in (old.get('st') or [])][:6 - len(old.get('st') or [])]
+    changed = sig(s_out) != sig(prev.get('s') or [])
     if changed or not prev.get('s'):
         now = int(time.time() * 1000)
         out = {'app': 'anilog-cr', 'v': 1, 'auto': True, 'signedIn': True, 'at': now if changed else prev.get('at', now),
