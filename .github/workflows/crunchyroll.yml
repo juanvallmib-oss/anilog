@@ -5,6 +5,11 @@ on:
   schedule:
     - cron: '*/30 * * * *'
   workflow_dispatch:
+    inputs:
+      diag:
+        description: 'Run the one-off profile check instead'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,4 +27,4 @@ jobs:
           CR_ETP_RT: ${{ secrets.CR_ETP_RT }}
           CR_KEY: ${{ secrets.CR_KEY }}
           ANILOG_GIST_TOKEN: ${{ secrets.ANILOG_GIST_TOKEN }}
-        run: python3 tools/crsync.py
+        run: python3 tools/${{ inputs.diag && 'crdiag.py' || 'crsync.py' }}
