@@ -231,7 +231,11 @@ function stamp() {
   for (const id of Object.keys(snap.body)) {
     if (!state.items[id] && !(state.deleted[id] >= snap.at[id])) state.deleted[id] = now;
   }
-  if (JSON.stringify(state.rank) !== snap.rank && state.rankAt === snap.rankAt) state.rankAt = now;
+  if (JSON.stringify(state.rank) !== snap.rank && state.rankAt === snap.rankAt) {
+    // Always newer than anything seen from GitHub, even if another device's clock runs ahead.
+    state.rankAt = Math.max(now, (syncCfg.remoteRankAt || 0) + 1, (state.rankAt || 0) + 1);
+    if (syncCfg.token) { syncCfg.rankDirty = state.rankAt; saveSyncCfg(); }
+  }
   snap = snapOf(state);
 }
 
@@ -2014,7 +2018,7 @@ function syncPayload(s) {
 }
 
 // Merge two libraries: newest change wins per title, deletions win over older edits.
-function mergeStates(a, b) {
+function mergeStates(a, b, keepLocalRank = false) {
   const out = { apiKey: a.apiKey, items: {}, deleted: {}, rank: [], rankAt: 0, name: a.name || b.name || '', friends: [] };
   const fr = new Map();
   for (const src of [b, a]) for (const f of src.friends || []) fr.set(f.code, f);
@@ -2031,8 +2035,8 @@ function mergeStates(a, b) {
   for (const id of Object.keys(out.items)) {
     if (out.deleted[id] >= out.items[id].updatedAt) delete out.items[id]; else delete out.deleted[id];
   }
-  const first = b.rankAt > a.rankAt ? b : a, second = first === a ? b : a;
-  out.rankAt = first.rankAt;
+  const first = keepLocalRank ? a : b.rankAt > a.rankAt ? b : a, second = first === a ? b : a;
+  out.rankAt = keepLocalRank ? Math.max(a.rankAt, b.rankAt + 1) : first.rankAt;
   out.rank = [...new Set([...first.rank, ...second.rank])].filter(id => out.items[id]);
   syncRank(out);
   return out;
@@ -2070,7 +2074,8 @@ async function syncNow({ manual = false } = {}) {
     let remote = null;
     try { remote = normalizeState(JSON.parse(text)); } catch {}
     const before = JSON.stringify([state.items, state.rank]);
-    const merged = remote ? mergeStates(state, remote) : state;
+    const dirty = syncCfg.rankDirty || 0;
+    const merged = remote ? mergeStates(state, remote, !!dirty) : state;
     if (merged !== state) {
       state = merged;
       snap = snapOf(state);
@@ -2081,6 +2086,9 @@ async function syncNow({ manual = false } = {}) {
     if (!remote || out !== syncPayload(remote)) {
       await gh('/gists/' + syncCfg.gistId, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILE]: { content: out } } }) });
     }
+    // The reorder is on GitHub now (unless another one happened mid-sync).
+    if ((syncCfg.rankDirty || 0) === dirty) syncCfg.rankDirty = 0;
+    syncCfg.remoteRankAt = Math.max(syncCfg.remoteRankAt || 0, state.rankAt || 0);
     await pushProfile();
     syncCfg.lastSync = Date.now();
     syncCfg.error = '';
