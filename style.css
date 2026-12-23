@@ -490,3 +490,27 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 .fseenrow .name { flex: 1; font-weight: 600; }
 .fstatus { color: var(--muted); font-size: 14px; }
 .avatar.sm { width: 32px; height: 32px; font-size: 12px; }
+
+/* floating notes, Instagram style */
+.hero:has(#notebubble .note) { padding-top: 58px; }
+.posterwrap { position: relative; flex: none; }
+#notebubble { position: absolute; left: 50%; bottom: calc(100% - 18px); transform: translateX(-50%); z-index: 3; width: max-content; }
+.note {
+  position: relative; display: block; min-width: 64px; max-width: 118px; padding: 10px 14px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 22px;
+  background: #2b2b35; color: #f2f2f5; font: inherit; font-size: 12.5px; font-weight: 600; line-height: 1.25; text-align: center;
+  overflow-wrap: anywhere; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5); cursor: pointer;
+  animation: notefloat 3.2s ease-in-out infinite;
+}
+.note span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.note::before, .note::after { content: ''; position: absolute; border-radius: 50%; background: #2b2b35; border: 1px solid rgba(255, 255, 255, 0.08); }
+.note::before { width: 11px; height: 11px; left: 22px; bottom: -8px; }
+.note::after { width: 6px; height: 6px; left: 16px; bottom: -16px; }
+.note.empty { color: rgba(242, 242, 245, 0.6); }
+.note.editing { animation: none; padding: 8px 10px; cursor: text; }
+.note.editing input { width: 120px; border: 0; outline: 0; background: transparent; color: #f2f2f5; font: inherit; font-size: 16px; text-align: center; }
+@keyframes notefloat { 0%, 100% { transform: translateY(0) rotate(-1deg); } 50% { transform: translateY(-5px) rotate(1deg); } }
+@media (prefers-reduced-motion: reduce) { .note { animation: none; } }
+.fnote {
+  display: inline-block; margin-left: 8px; padding: 3px 9px; border-radius: 12px; background: var(--raised);
+  font-size: 12px; font-weight: 600; color: var(--text); max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
+}

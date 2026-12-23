@@ -169,6 +169,7 @@ function normalizeState(s) {
       };
       if (Number(it.importedAt) > 0) out.items[id].importedAt = Number(it.importedAt);
       if (Number(it.watchedAt) > 1e12) out.items[id].watchedAt = Number(it.watchedAt);
+      if (typeof it.note === 'string' && it.note.trim()) out.items[id].note = it.note.trim().slice(0, NOTE_MAX);
       const u = Number(it.updatedAt);
       out.items[id].updatedAt = Number.isFinite(u) && u > 0 ? u : out.items[id].addedAt;
     }
@@ -243,7 +244,8 @@ function backupRead() {
 /* Change stamps: each item records when the user last changed it, deleted
    items leave a dated marker, and the ranking order has its own date. Sync
    uses these to merge two devices without losing either side's edits. */
-const itemBody = it => JSON.stringify([it.status, it.myRating, it.eps, it.addedAt]);
+const NOTE_MAX = 60;
+const itemBody = it => JSON.stringify([it.status, it.myRating, it.eps, it.addedAt, it.note || '']);
 function snapOf(s) {
   const body = {}, at = {};
   for (const [id, it] of Object.entries(s.items)) { body[id] = itemBody(it); at[id] = it.updatedAt; }
@@ -1006,7 +1008,7 @@ function drawDetail() {
   view.innerHTML = `
     ${info.poster ? `<div class="backdrop" style="background-image:url('${esc(info.poster.replace(/['"()\\\s]/g, encodeURIComponent))}')"></div>` : `<div class="backdrop" style="--h:${hue(info.title)}"></div>`}
     <section class="hero">
-      ${posterHTML(info.poster, 'big', info.title)}
+      <div class="posterwrap">${posterHTML(info.poster, 'big', info.title)}<div id="notebubble"></div></div>
       <div class="hmeta">
         <h2>${esc(info.title)}</h2>
         <div class="native" id="native"></div>
@@ -1067,6 +1069,35 @@ function drawControls() {
   if (rm) confirmTap(rm, 'Tap again to remove', () => { removeItem(id); drawControls(); drawEpisodes(); });
   drawRecommend();
   drawFriendsSeen();
+  drawNote();
+}
+
+// A little floating note on the poster, like Instagram notes. Only for shows you've started.
+function drawNote(editing = false) {
+  const box = $('#notebubble');
+  if (!box || !detail) return;
+  const it = state.items[detail.id];
+  if (!it || (it.status === 'plan' && !it.note)) { box.innerHTML = ''; return; }
+  if (editing) {
+    box.innerHTML = `<div class="note editing"><input id="noteinput" maxlength="${NOTE_MAX}" placeholder="Thoughts?" value="${esc(it.note || '')}" enterkeyhint="done" autocomplete="off"></div>`;
+    const inp = $('#noteinput');
+    inp.focus();
+    inp.setSelectionRange(inp.value.length, inp.value.length);
+    let done = false;
+    const finish = () => {
+      if (done) return; done = true;
+      const v = inp.value.trim().slice(0, NOTE_MAX);
+      if (v !== (it.note || '')) { if (v) it.note = v; else delete it.note; save(); }
+      drawNote();
+    };
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') inp.blur(); if (e.key === 'Escape') { inp.value = it.note || ''; inp.blur(); } });
+    inp.addEventListener('blur', finish);
+    return;
+  }
+  box.innerHTML = it.note
+    ? `<button type="button" class="note" aria-label="Edit note"><span>${esc(it.note)}</span></button>`
+    : `<button type="button" class="note empty" aria-label="Add a note">+ Note</button>`;
+  box.querySelector('.note').addEventListener('click', () => drawNote(true));
 }
 
 // Which friends have this show: matched by id, or by title when one of you has the AniList version.
@@ -1094,7 +1125,7 @@ function drawFriendsSeen() {
   box.hidden = false;
   box.innerHTML = `<h3>Friends</h3>${rows.length ? `<div class="fseen">${rows.map(({ f, p, hit }) => `
       <div class="fseenrow"><div class="avatar sm" style="--h:${hue(f.code)}">${initials(p.name || f.name) || '?'}</div>
-        <div class="name">${esc(p.name || f.name || 'Friend')}</div>
+        <div class="name">${esc(p.name || f.name || 'Friend')}${hit.note ? `<span class="fnote">${esc(hit.note)}</span>` : ''}</div>
         <div class="fstatus">${STATUS_LABEL[hit.status]}${hit.rating ? ` <span class="you">★ ${hit.rating}</span>` : ''}</div></div>`).join('')}</div>`
     : `<p class="sub">${missingLib === state.friends.length ? 'Your friends’ lists show up here once they open the updated app.' : 'None of your friends have this one yet.'}</p>`}`;
 }
@@ -1896,7 +1927,7 @@ function profileOf(s) {
   const st = computeStats(s);
   const stats = { week: Math.round(st.week), month: Math.round(st.month), year: Math.round(st.year), streak: st.streak, genres: st.genres };
   const SC = { watched: 'w', watching: 'a', plan: 'p' };
-  const lib = Object.values(s.items).map(it => [it.id, SC[it.status] || 'p', it.myRating == null ? 0 : it.myRating, it.title.slice(0, 80)]);
+  const lib = Object.values(s.items).map(it => [it.id, SC[it.status] || 'p', it.myRating == null ? 0 : it.myRating, it.title.slice(0, 80), it.note || '']);
   return { app: 'anilog-profile', version: 1, name: s.name || syncCfg.login || 'AniLog user', top5, watching, activity, recs, stats, lib,
     watchedCount: Object.values(s.items).filter(i => i.status === 'watched').length };
 }
@@ -1959,7 +1990,7 @@ async function fetchFriend(code) {
     genres: (Array.isArray(ps.genres) ? ps.genres : []).filter(g => typeof g === 'string').slice(0, 3) } : null;
   const LS = { w: 'watched', a: 'watching', p: 'plan' };
   const lib = (Array.isArray(p.lib) ? p.lib : []).filter(e => Array.isArray(e) && /^(tt|al)\d+$/.test(e[0]) && LS[e[1]]).slice(0, 5000)
-    .map(e => ({ id: e[0], status: LS[e[1]], rating: Number.isInteger(e[2]) && e[2] >= 1 && e[2] <= 10 ? e[2] : null, title: String(e[3] || '') }));
+    .map(e => ({ id: e[0], status: LS[e[1]], rating: Number.isInteger(e[2]) && e[2] >= 1 && e[2] <= 10 ? e[2] : null, title: String(e[3] || ''), note: String(e[4] || '').slice(0, NOTE_MAX) }));
   return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching), activity, recs, stats, lib,
     watchedCount: Number(p.watchedCount) || 0, updatedAt: Number(p.updatedAt) || 0 };
 }
