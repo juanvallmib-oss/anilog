@@ -96,7 +96,13 @@ document.addEventListener('error', e => {
 /* ---------------- state ---------------- */
 
 function normalizeState(s) {
-  const out = { apiKey: '', items: {}, rank: [], deleted: {}, rankAt: 0, name: '', friends: [] };
+  const out = { apiKey: '', items: {}, rank: [], deleted: {}, rankAt: 0, name: '', friends: [], sent: [], dismissed: {} };
+  if (s && Array.isArray(s.sent)) {
+    const cutoff = Date.now() - 60 * 24 * 60 * 60 * 1000;
+    out.sent = s.sent.filter(r => r && /^[0-9a-f]{20,40}$/i.test(r.to) && /^tt\d+$/.test(r.id) && Number(r.at) > cutoff)
+      .map(r => ({ to: r.to, id: r.id, title: String(r.title || ''), year: String(r.year || ''), poster: cleanPoster(r.poster), at: Number(r.at) })).slice(-40);
+  }
+  if (s && s.dismissed && typeof s.dismissed === 'object') for (const k of Object.keys(s.dismissed)) if (/^[0-9a-f]{20,40}:tt\d+$/i.test(k)) out.dismissed[k] = true;
   if (typeof s === 'object' && s && typeof s.name === 'string') out.name = s.name.trim().slice(0, 40);
   if (s && Array.isArray(s.friends)) {
     const seen = new Set();
@@ -126,6 +132,7 @@ function normalizeState(s) {
         addedAt: Number.isFinite(Number(it.addedAt)) && Number(it.addedAt) > 0 ? Number(it.addedAt) : Date.now(),
         eps,
       };
+      if (Number(it.importedAt) > 0) out.items[id].importedAt = Number(it.importedAt);
       const u = Number(it.updatedAt);
       out.items[id].updatedAt = Number.isFinite(u) && u > 0 ? u : out.items[id].addedAt;
     }
@@ -409,6 +416,10 @@ function keyNeeded() {
 
 let libFilter = 'all';
 let libSort = 'added';
+let libQuery = '';
+let libGenre = '';
+const yearOf = i => { const m = /\d{4}/.exec(i.year || ''); return m ? Number(m[0]) : null; };
+const genresOf = id => { const c = alCacheGet(id); return (c && c.m && c.m.genres) || []; };
 
 function sortItems(list, how) {
   const byNull = (a, b, f) => {
@@ -422,6 +433,7 @@ function sortItems(list, how) {
   if (how === 'mine') l.sort((a, b) => byNull(a, b, i => i.myRating) || b.addedAt - a.addedAt);
   else if (how === 'imdb') l.sort((a, b) => byNull(a, b, i => num(i.imdbRating)) || b.addedAt - a.addedAt);
   else if (how === 'title') l.sort((a, b) => a.title.localeCompare(b.title));
+  else if (how === 'year') l.sort((a, b) => byNull(a, b, yearOf) || a.title.localeCompare(b.title));
   else l.sort((a, b) => b.addedAt - a.addedAt);
   return l;
 }
@@ -442,36 +454,53 @@ function viewLibrary() {
   const items = Object.values(state.items);
   const counts = { all: items.length, watching: 0, watched: 0, plan: 0 };
   items.forEach(i => counts[i.status]++);
-  const list = sortItems(libFilter === 'all' ? items : items.filter(i => i.status === libFilter), libSort);
   const filters = [['all', 'All'], ['watching', 'Watching'], ['watched', 'Watched'], ['plan', 'Plan']];
-  const sorts = [['added', 'Recently added'], ['mine', 'My rating'], ['imdb', 'IMDb rating'], ['title', 'Title']];
+  const sorts = [['added', 'Recently added'], ['mine', 'My rating'], ['imdb', 'IMDb rating'], ['title', 'Title'], ['year', 'Year']];
+  const genres = [...new Set(items.flatMap(i => genresOf(i.id)))].sort();
+  if (libGenre && !genres.includes(libGenre)) libGenre = '';
 
-  let body;
   if (!items.length) {
-    body = `<div class="empty"><p>Your library is empty. Search for an anime to add it.</p><a class="btn" href="#/search">Search</a></div>`;
-  } else if (!list.length) {
-    body = `<div class="empty"><p>Nothing in this list yet.</p></div>`;
-  } else {
-    body = `<div class="grid">${list.map(i => tileHTML(`#/title/${i.id}`, {
+    view.innerHTML = `<div class="seg">${filters.map(([k, l]) => `<button type="button" class="${k === 'all' ? 'on' : ''}">${l} <span class="count">0</span></button>`).join('')}</div>
+      <div class="empty"><p>Your library is empty. Search for an anime to add it, or import your list in Settings.</p><a class="btn" href="#/search">Search</a></div>`;
+    return;
+  }
+  view.innerHTML = `
+    <div class="searchbar"><input id="libq" type="search" placeholder="Search your library" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" value="${esc(libQuery)}"><button type="button" id="libqclear" class="qclear" aria-label="Clear"${libQuery ? '' : ' hidden'}>&times;</button></div>
+    <div class="seg">${filters.map(([k, l]) => `<button type="button" data-filter="${k}" class="${k === libFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
+    <div class="toolbar"><span class="sub" id="libcount"></span>
+      <span class="selects">
+        ${genres.length ? `<select id="libgenre" aria-label="Genre"><option value="">All genres</option>${genres.map(g => `<option ${g === libGenre ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}
+        <select id="libsort" aria-label="Sort">${sorts.map(([k, l]) => `<option value="${k}" ${k === libSort ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      </span></div>
+    <div id="libgrid"></div>`;
+
+  const drawGrid = () => {
+    const q = normTitle(libQuery);
+    let list = libFilter === 'all' ? items : items.filter(i => i.status === libFilter);
+    if (q) list = list.filter(i => normTitle(i.title).includes(q));
+    if (libGenre) list = list.filter(i => genresOf(i.id).includes(libGenre));
+    list = sortItems(list, libSort);
+    $('#libcount').textContent = `${list.length} title${list.length === 1 ? '' : 's'}`;
+    $('#libgrid').innerHTML = list.length ? `<div class="grid">${list.map(i => tileHTML(`#/title/${i.id}`, {
       poster: i.poster, title: i.title,
-      sub: libFilter === 'all' ? STATUS_LABEL[i.status] : i.year,
+      sub: libSort === 'year' ? i.year : libFilter === 'all' ? STATUS_LABEL[i.status] : i.year,
       tl: num(i.imdbRating) != null ? `<span class="pill ${rClass(num(i.imdbRating))}">${fmt(num(i.imdbRating))}</span>` : '',
       tr: i.myRating != null ? `<span class="you">★ ${i.myRating}</span>` : '',
-    })).join('')}</div>`;
-  }
+    })).join('')}</div>` : `<div class="empty"><p>${q || libGenre ? 'Nothing matches.' : 'Nothing in this list yet.'}</p></div>`;
+  };
+  drawGrid();
 
-  view.innerHTML = `
-    <div class="seg">${filters.map(([k, l]) => `<button type="button" data-filter="${k}" class="${k === libFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
-    ${items.length ? `<div class="toolbar"><span class="sub">${list.length} title${list.length === 1 ? '' : 's'}</span>
-      <select id="libsort" aria-label="Sort">${sorts.map(([k, l]) => `<option value="${k}" ${k === libSort ? 'selected' : ''}>${l}</option>`).join('')}</select></div>` : ''}
-    ${body}`;
-
+  const q = $('#libq'), qc = $('#libqclear');
+  q.addEventListener('input', () => { libQuery = q.value; qc.hidden = !q.value; drawGrid(); });
+  qc.addEventListener('click', () => { libQuery = ''; q.value = ''; qc.hidden = true; drawGrid(); q.focus(); });
   view.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {
     libFilter = b.dataset.filter;
-    viewLibrary();
+    view.querySelectorAll('[data-filter]').forEach(x => x.classList.toggle('on', x === b));
+    drawGrid();
   }));
-  const sel = $('#libsort');
-  if (sel) sel.addEventListener('change', () => { libSort = sel.value; viewLibrary(); });
+  $('#libsort').addEventListener('change', e => { libSort = e.target.value; drawGrid(); });
+  const gs = $('#libgenre');
+  if (gs) gs.addEventListener('change', e => { libGenre = e.target.value; drawGrid(); });
 }
 
 /* ---------------- ranking ---------------- */
@@ -811,6 +840,7 @@ function drawDetail() {
     </section>
     ${detail.error ? `<div class="notice err">${esc(detail.error)}${detail.d || state.items[detail.id] ? ' Showing saved info.' : ''}</div>` : ''}
     <section class="card" id="controls"></section>
+    <section class="card" id="recbox"></section>
     ${ok(info.plot) ? `<section class="card plot"><p>${esc(info.plot)}</p></section>` : ''}
     ${info.type === 'series' ? '<section id="eps"></section>' : ''}
     <p class="foot"><a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a></p>`;
@@ -851,6 +881,35 @@ function drawControls() {
           : `<p class="sub" style="margin:12px 0 0">Pick a status or rating to add it to your library.</p>`}`;
   const rm = $('#remove');
   if (rm) confirmTap(rm, 'Tap again to remove', () => { removeItem(id); drawControls(); drawEpisodes(); });
+  drawRecommend();
+}
+
+function drawRecommend() {
+  const box = $('#recbox');
+  if (!box) return;
+  const id = detail.id;
+  if (!state.friends.length) { box.innerHTML = ''; return; }
+  const info = detailInfo();
+  if (!syncCfg.token) {
+    box.innerHTML = `<p class="sub">Turn on GitHub sync in Settings to send recommendations to friends.</p>`;
+    return;
+  }
+  box.innerHTML = `<div class="lbl" style="margin-bottom:8px">Recommend to a friend</div>
+    <div class="chips flush">${state.friends.map(f => {
+      const done = state.sent.some(r => r.to === f.code && r.id === id);
+      return `<button type="button" data-rec="${f.code}" class="${done ? 'on' : ''}">${done ? '✓ ' : ''}${esc(f.name || 'Friend')}</button>`;
+    }).join('')}</div>`;
+  box.querySelectorAll('[data-rec]').forEach(b => b.addEventListener('click', () => {
+    const to = b.dataset.rec;
+    const i = state.sent.findIndex(r => r.to === to && r.id === id);
+    if (i >= 0) { state.sent.splice(i, 1); toast('Recommendation removed'); }
+    else {
+      state.sent.push({ to, id, title: info.title, year: info.year || '', poster: info.poster || '', at: Date.now() });
+      toast(`Sent to ${state.friends.find(f => f.code === to).name || 'friend'}`);
+    }
+    save();
+    drawRecommend();
+  }));
 }
 
 const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -965,6 +1024,15 @@ function viewSettings() {
     ${syncCard()}
 
     <section class="card">
+      <h3>Import from AniList or MyAnimeList</h3>
+      <p class="sub">Adds shows from your list that aren’t in your library yet. Each one is matched on IMDb, so this needs your OMDb key.</p>
+      <div class="field"><input id="aluser" type="text" placeholder="AniList username" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button type="button" class="btn" id="alimport">Import</button></div>
+      <p class="sub" style="margin-top:12px">MyAnimeList: <a href="https://myanimelist.net/panel.php?go=export" target="_blank" rel="noopener">export your list ↗</a>, then pick the downloaded file.</p>
+      <div class="btnrow"><label class="btn ghost filelabel">Choose MAL file<input type="file" id="malfile" accept=".xml,.gz,application/xml,text/xml,application/gzip"></label></div>
+      <div id="importlog"></div>
+    </section>
+
+    <section class="card">
       <h3>Backup</h3>
       <p class="sub">${syncCfg.token ? 'Your library also syncs to GitHub. You can still export a file copy.' : 'Your library is stored on this device only. Export a backup now and then so you don’t lose it, or turn on GitHub sync above.'}</p>
       <div class="btnrow">
@@ -1023,6 +1091,8 @@ function viewSettings() {
   });
 
   bindSyncCard();
+  $('#alimport').addEventListener('click', () => importAniList($('#aluser').value.trim()));
+  $('#malfile').addEventListener('change', importMalFile);
   $('#export').addEventListener('click', exportBackup);
   $('#file').addEventListener('change', onImportFile);
   confirmTap($('#clearcache'), 'Tap again to clear', () => {
@@ -1256,6 +1326,62 @@ function notOwned(m) {
   return !o.ids.has(m.id) && !o.names.has(normTitle(m.title.english)) && !o.names.has(normTitle(m.title.romaji)) && !seriesKeys(m).some(k => o.series.has(k));
 }
 
+let pickKind = '', pickGenre = '', pickResult = null;
+function randomPick() {
+  let pool = Object.values(state.items).filter(i => i.status === 'plan');
+  if (pickKind) pool = pool.filter(i => i.type === pickKind);
+  if (pickGenre) pool = pool.filter(i => genresOf(i.id).includes(pickGenre));
+  if (pool.length > 1 && pickResult) pool = pool.filter(i => i.id !== pickResult);
+  pickResult = pool.length ? pool[Math.floor(Math.random() * pool.length)].id : '';
+}
+function pickHTML() {
+  const plan = Object.values(state.items).filter(i => i.status === 'plan');
+  if (!plan.length) return `<section class="card"><h3>What should I watch?</h3><p class="sub">Add shows to <strong>Plan to watch</strong> and I’ll pick one for you.</p></section>`;
+  const genres = [...new Set(plan.flatMap(i => genresOf(i.id)))].sort();
+  const it = pickResult ? state.items[pickResult] : null;
+  return `<section class="card pick">
+    <h3>What should I watch?</h3>
+    <div class="chips flush" id="pickkind">${[['', 'Anything'], ['series', 'Series'], ['movie', 'Movie']].map(([k, l]) => `<button type="button" data-kind="${k}" class="${pickKind === k ? 'on' : ''}">${l}</button>`).join('')}
+      ${genres.length ? `<select id="pickgenre" class="chipselect" aria-label="Genre"><option value="">Any genre</option>${genres.map(g => `<option ${g === pickGenre ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}</div>
+    ${pickResult === '' ? '<p class="sub">Nothing in Plan to watch matches that.</p>' : ''}
+    ${it ? `<a class="pickres" href="#/title/${it.id}">${posterHTML(it.poster, 'big', it.title)}<div><div class="name">${esc(it.title)}</div><div class="sub">${esc([it.year, it.type === 'movie' ? 'Movie' : 'Series'].filter(Boolean).join(' · '))}</div>${num(it.imdbRating) != null ? `<div style="margin-top:8px">${pill(num(it.imdbRating))}</div>` : ''}</div></a>` : ''}
+    <div class="btnrow"><button type="button" class="btn" id="dopick">${it ? 'Pick again' : 'Pick for me'}</button></div>
+  </section>`;
+}
+
+const SEASONS = ['WINTER', 'SPRING', 'SUMMER', 'FALL'];
+function seasonAt(offset) {
+  const d = new Date();
+  let i = Math.floor(d.getMonth() / 3) + offset, y = d.getFullYear();
+  while (i > 3) { i -= 4; y++; }
+  return { season: SEASONS[i], year: y, label: SEASONS[i][0] + SEASONS[i].slice(1).toLowerCase() + ' ' + y };
+}
+const seasonState = { which: 0, list: null, loading: false, err: '' };
+async function loadSeason(which) {
+  seasonState.which = which; seasonState.list = null; seasonState.err = ''; seasonState.loading = true;
+  drawDiscover();
+  const { season, year } = seasonAt(which);
+  const ck = `season:${season}:${year}`;
+  try {
+    if (!alMem.has(ck)) {
+      const data = await al(`query($s: MediaSeason, $y: Int) { Page(perPage: 40) { media(type: ANIME, season: $s, seasonYear: $y, isAdult: false, sort: [POPULARITY_DESC], format_in: [TV, TV_SHORT, ONA, MOVIE]) { ${AL_FIELDS} startDate { month day } } } }`, { s: season, y: year });
+      alMem.set(ck, data.Page.media);
+    }
+    if (seasonState.which === which) seasonState.list = alMem.get(ck);
+  } catch (err) { if (seasonState.which === which) seasonState.err = err.message; }
+  if (seasonState.which === which) { seasonState.loading = false; drawDiscover(); }
+}
+function seasonHTML() {
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const body = seasonState.loading ? '<div class="loading">Loading…</div>'
+    : seasonState.err ? `<div class="notice err">${esc(seasonState.err)}</div>`
+    : seasonState.list ? `<div class="grid">${seasonState.list.map(m => alTile(m,
+        seasonState.which === 1 && m.startDate && m.startDate.month ? `Starts ${MON[m.startDate.month - 1]}${m.startDate.day ? ' ' + m.startDate.day : ''}` : (m.genres || []).slice(0, 2).join(' · '))).join('')}</div>` : '';
+  return `<h2 class="sec">Season chart</h2>
+    <div class="chips" id="seasonsel">${[0, 1].map(w => `<button type="button" data-season="${w}" class="${seasonState.which === w ? 'on' : ''}">${w ? 'Next' : 'This season'} · ${seasonAt(w).label}</button>`).join('')}</div>
+    ${body}`;
+}
+
 function drawDiscover() {
   if (parseRoute().name !== 'discover') return;
   const hasLib = Object.keys(state.items).length > 0;
@@ -1272,17 +1398,25 @@ function drawDiscover() {
   }
   const bl = disc.browseList ? disc.browseList.filter(notOwned).slice(0, 24) : [];
   view.innerHTML = `
+    ${pickHTML()}
     ${hasLib ? `
       <h2 class="sec">Your top genres</h2>
       ${disc.genres.length ? `<div class="chips" id="pickg"><button type="button" data-g="" class="${disc.pick ? '' : 'on'}">All</button>${disc.genres.map(x => `<button type="button" data-g="${esc(x)}" class="${disc.pick === x ? 'on' : ''}">${esc(x)}</button>`).join('')}</div>` : `<p class="hint">${disc.loading ? 'Working it out…' : 'Rate some shows to see your top genres.'}</p>`}
       <h2 class="sec">Picks for you</h2>
       ${picksHTML}` : `<div class="notice">Add and rate a few shows in your library to get personal picks. Here’s what’s popular in the meantime.</div>`}
+    ${seasonHTML()}
     <h2 class="sec">${disc.browse ? 'Popular in ' + esc(disc.browse) : 'Trending now'}</h2>
     <div class="chips" id="browseg"><button type="button" data-b="" class="${disc.browse ? '' : 'on'}">Trending</button>${AL_GENRES.map(x => `<button type="button" data-b="${esc(x)}" class="${disc.browse === x ? 'on' : ''}">${esc(x)}</button>`).join('')}</div>
     ${disc.browseLoading ? '<div class="loading">Loading…</div>' : disc.browseErr ? `<div class="notice err">${esc(disc.browseErr)}</div>` : `<div class="grid">${bl.map(m => alTile(m, (m.genres || []).slice(0, 2).join(' · '))).join('')}</div>`}
     <p class="foot">Recommendations from <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>. Tap one to find it on IMDb and add it.</p>`;
 
   view.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => { disc.pick = b.dataset.g; drawDiscover(); }));
+  view.querySelectorAll('[data-kind]').forEach(b => b.addEventListener('click', () => { pickKind = b.dataset.kind; pickResult = null; drawDiscover(); }));
+  const pg = $('#pickgenre');
+  if (pg) pg.addEventListener('change', () => { pickGenre = pg.value; pickResult = null; drawDiscover(); });
+  const dp = $('#dopick');
+  if (dp) dp.addEventListener('click', () => { randomPick(); drawDiscover(); });
+  view.querySelectorAll('[data-season]').forEach(b => b.addEventListener('click', () => loadSeason(Number(b.dataset.season))));
   view.querySelectorAll('[data-b]').forEach(b => b.addEventListener('click', () => loadBrowse(b.dataset.b)));
   view.querySelectorAll('[data-q]').forEach(a => a.addEventListener('click', e => {
     e.preventDefault();
@@ -1296,6 +1430,7 @@ function viewDiscover() {
   drawDiscover();
   buildPicks();
   if (!disc.browseList && !disc.browseLoading && !disc.browseErr) loadBrowse(disc.browse);
+  if (!seasonState.list && !seasonState.loading && !seasonState.err) loadSeason(seasonState.which);
 }
 
 /* ---------------- Friends ----------------
@@ -1310,7 +1445,11 @@ function profileOf(s) {
   const top5 = s.rank.slice(0, 5).map(id => s.items[id]).filter(Boolean).map(card);
   const watching = Object.values(s.items).filter(i => i.status === 'watching')
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 12).map(card);
-  return { app: 'anilog-profile', version: 1, name: s.name || syncCfg.login || 'AniLog user', top5, watching,
+  // Shows bulk-imported and not touched since don't count as activity.
+  const activity = Object.values(s.items).filter(it => !(it.importedAt && (it.updatedAt || 0) - it.importedAt < 60000)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 15)
+    .map(it => ({ ...card(it), status: it.status, at: it.updatedAt || it.addedAt }));
+  const recs = (s.sent || []).slice(-30);
+  return { app: 'anilog-profile', version: 1, name: s.name || syncCfg.login || 'AniLog user', top5, watching, activity, recs,
     watchedCount: Object.values(s.items).filter(i => i.status === 'watched').length };
 }
 
@@ -1363,7 +1502,11 @@ async function fetchFriend(code) {
   if (!p || p.app !== 'anilog-profile') throw new ApiError('That code isn’t an AniLog profile.', 'notfound');
   const clean = list => (Array.isArray(list) ? list : []).filter(c => c && /^tt\d+$/.test(c.id)).slice(0, 12)
     .map(c => ({ id: c.id, title: String(c.title || ''), year: String(c.year || ''), poster: cleanPoster(c.poster), myRating: Number.isInteger(c.myRating) ? c.myRating : null }));
-  return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching),
+  const activity = (Array.isArray(p.activity) ? p.activity : []).filter(c => c && /^tt\d+$/.test(c.id) && STATUS_LABEL[c.status]).slice(0, 15)
+    .map(c => ({ ...clean([c])[0], status: c.status, at: Number(c.at) || 0 }));
+  const recs = (Array.isArray(p.recs) ? p.recs : []).filter(r => r && /^tt\d+$/.test(r.id) && typeof r.to === 'string').slice(-30)
+    .map(r => ({ to: r.to, id: r.id, title: String(r.title || ''), year: String(r.year || ''), poster: cleanPoster(r.poster), at: Number(r.at) || 0 }));
+  return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching), activity, recs,
     watchedCount: Number(p.watchedCount) || 0, updatedAt: Number(p.updatedAt) || 0 };
 }
 
@@ -1419,6 +1562,18 @@ function miniRow(list, ranked) {
     <div class="tname">${esc(c.title)}</div></a>`).join('')}</div>`;
 }
 
+const compareOpen = new Set();
+function compareHTML(p) {
+  const mine = state.rank.slice(0, 5).map(id => state.items[id]).filter(Boolean);
+  const theirs = p.top5;
+  const shared = new Set(mine.map(i => i.id).filter(id => theirs.some(t => t.id === id)));
+  const cell = c => c ? `<a class="cmpcell ${shared.has(c.id) ? 'same' : ''}" href="#/title/${c.id}">${posterHTML(c.poster, '', c.title)}<span>${esc(c.title)}</span></a>` : '<span class="cmpcell empty">—</span>';
+  const rows = Array.from({ length: 5 }, (_, i) => `<div class="cmprow"><span class="cmpn">${i + 1}</span>${cell(mine[i])}${cell(theirs[i])}</div>`).join('');
+  const both = Object.values(state.items).filter(i => theirs.some(t => t.id === i.id)).length;
+  return `<div class="cmp"><div class="cmprow cmphead"><span class="cmpn"></span><span>You</span><span>${esc(p.name)}</span></div>${rows}
+    <p class="sub">${shared.size ? `${shared.size} in both top 5s (highlighted).` : 'No shows in both top 5s.'}${both ? ` ${both} of their top 5 ${both === 1 ? 'is' : 'are'} in your library.` : ''}</p></div>`;
+}
+
 function drawFriends() {
   if (parseRoute().name !== 'friends') return;
   const mine = syncCfg.token
@@ -1441,8 +1596,36 @@ function drawFriends() {
       ${p.top5.length ? miniRow(p.top5, true) : '<p class="sub">Hasn’t ranked anything yet.</p>'}
       <div class="lbl fl">Watching now</div>
       ${p.watching.length ? miniRow(p.watching, false) : '<p class="sub">Not watching anything right now.</p>'}` : '';
-    return `<section class="card friend">${head}${err}${body}</section>`;
+    const cmp = p && compareOpen.has(f.code) ? compareHTML(p) : '';
+    const cmpBtn = p ? `<div class="btnrow"><button type="button" class="btn ghost small" data-compare="${f.code}">${compareOpen.has(f.code) ? 'Hide comparison' : 'Compare top 5s'}</button></div>` : '';
+    return `<section class="card friend">${head}${err}${body}${cmpBtn}${cmp}</section>`;
   }).join('');
+
+  // Recommendations friends sent to you
+  const forMe = [];
+  if (syncCfg.profileId) for (const f of state.friends) {
+    const p = (friendData.get(f.code) || {}).p;
+    if (!p) continue;
+    for (const r of p.recs) if (r.to === syncCfg.profileId && !state.dismissed[f.code + ':' + r.id] && !state.items[r.id]) forMe.push({ ...r, from: p.name, code: f.code });
+  }
+  forMe.sort((a, b) => b.at - a.at);
+  const recsHTML = forMe.length ? `<h2 class="sec">Recommended to you</h2>
+    <div class="list">${forMe.map(r => `<div class="row">
+      <a class="meta rowlink" href="#/title/${r.id}">${posterHTML(r.poster, '', r.title)}<div class="meta"><div class="name">${esc(r.title)}</div><div class="sub">From ${esc(r.from)} · ${ago(r.at)}</div></div></a>
+      <button type="button" class="qclear inrow" aria-label="Dismiss" data-dismiss="${r.code}:${r.id}">&times;</button></div>`).join('')}</div>` : '';
+
+  // Activity feed across friends
+  const VERB = { watched: 'finished', watching: 'is watching', plan: 'wants to watch' };
+  const feed = [];
+  for (const f of state.friends) {
+    const p = (friendData.get(f.code) || {}).p;
+    if (p) p.activity.forEach(a => feed.push({ ...a, who: p.name }));
+  }
+  feed.sort((a, b) => b.at - a.at);
+  const feedHTML = feed.length ? `<h2 class="sec">Activity</h2>
+    <div class="list">${feed.slice(0, 25).map(a => `<a class="row" href="#/title/${a.id}">${posterHTML(a.poster, '', a.title)}
+      <div class="meta"><div class="feedline"><strong>${esc(a.who)}</strong> ${VERB[a.status]} <strong>${esc(a.title)}</strong>${a.status === 'watched' && a.myRating != null ? ` <span class="you">★ ${a.myRating}</span>` : ''}</div>
+      <div class="sub">${a.at ? ago(a.at) : ''}</div></div></a>`).join('')}</div>` : '';
 
   view.innerHTML = `
     <section class="card">
@@ -1456,7 +1639,19 @@ function drawFriends() {
       <div class="field"><input id="friendcode" type="text" placeholder="Link or code" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button type="button" class="btn" id="addfriend">Add</button></div>
       <p class="sub" id="friendmsg"></p>
     </section>
-    ${cards || '<div class="empty"><p>No friends yet. Share your link, or add a friend with theirs.</p></div>'}`;
+    ${recsHTML}
+    ${cards ? `<h2 class="sec">Friends</h2>${cards}` : '<div class="empty"><p>No friends yet. Share your link, or add a friend with theirs.</p></div>'}
+    ${feedHTML}`;
+  view.querySelectorAll('[data-compare]').forEach(b => b.addEventListener('click', () => {
+    const c = b.dataset.compare;
+    if (compareOpen.has(c)) compareOpen.delete(c); else compareOpen.add(c);
+    drawFriends();
+  }));
+  view.querySelectorAll('[data-dismiss]').forEach(b => b.addEventListener('click', () => {
+    state.dismissed[b.dataset.dismiss] = true;
+    save();
+    drawFriends();
+  }));
 
   const sn = $('#savename');
   if (sn) sn.addEventListener('click', () => { state.name = $('#myname').value.trim().slice(0, 40); save(); toast('Name saved'); });
@@ -1491,6 +1686,112 @@ function viewFriends(r) {
   if (syncCfg.token && !syncCfg.profileId) syncNow().then(() => drawFriends());
 }
 
+/* ---------------- Import from AniList / MyAnimeList ---------------- */
+
+let importing = false;
+function importLog(html, cls = 'sub') {
+  const el = $('#importlog');
+  if (el) el.innerHTML = `<p class="${cls}" style="margin-top:12px">${html}</p>`;
+}
+
+async function importAniList(user) {
+  if (!user) return importLog('Type an AniList username first.', 'sub bad');
+  if (importing) return;
+  importLog('Loading your AniList list…');
+  let data;
+  try {
+    data = await al(`query($u: String) { MediaListCollection(userName: $u, type: ANIME) { lists { entries { status score(format: POINT_10) media { title { english romaji } format seasonYear } } } } }`, { u: user });
+  } catch (err) { return importLog(esc(err.message), 'sub bad'); }
+  if (!data.MediaListCollection) return importLog('No AniList user with that name (or their list is private).', 'sub bad');
+  const MAP = { CURRENT: 'watching', REPEATING: 'watching', PAUSED: 'watching', COMPLETED: 'watched', PLANNING: 'plan' };
+  const entries = [];
+  for (const l of data.MediaListCollection.lists || []) for (const e of l.entries || []) {
+    if (!MAP[e.status] || !e.media) continue;
+    entries.push({ titles: [e.media.title.english, e.media.title.romaji].filter(Boolean), movie: e.media.format === 'MOVIE', status: MAP[e.status], score: e.score || 0 });
+  }
+  runImport(entries);
+}
+
+async function importMalFile(e) {
+  const input = e.target;
+  const file = input.files && input.files[0];
+  input.value = '';
+  if (!file || importing) return;
+  let text;
+  try {
+    if (/\.gz$/i.test(file.name)) {
+      if (!('DecompressionStream' in window)) return importLog('This browser can’t open .gz files. Unzip it first, then pick the .xml.', 'sub bad');
+      text = await new Response(file.stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    } else text = await file.text();
+  } catch { return importLog('Couldn’t read that file.', 'sub bad'); }
+  const doc = new DOMParser().parseFromString(text, 'text/xml');
+  const MAP = { 'Watching': 'watching', 'On-Hold': 'watching', 'Completed': 'watched', 'Plan to Watch': 'plan' };
+  const get = (n, t) => { const x = n.getElementsByTagName(t)[0]; return x ? x.textContent.trim() : ''; };
+  const entries = [...doc.getElementsByTagName('anime')].map(n => ({
+    titles: [get(n, 'series_title')].filter(Boolean), movie: get(n, 'series_type') === 'Movie',
+    status: MAP[get(n, 'my_status')], score: Number(get(n, 'my_score')) || 0,
+  })).filter(x => x.status && x.titles.length);
+  if (!entries.length) return importLog('That doesn’t look like a MyAnimeList export.', 'sub bad');
+  runImport(entries);
+}
+
+// Season entries ("Attack on Titan Season 3") belong to one IMDb series.
+const baseTitle = t => String(t).replace(/\s*(?:[:(]|-\s).*$/, '').replace(/\s+(?:season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|ii+|2nd|3rd|final season)\s*$/i, '').trim();
+
+async function findOnImdb(entry) {
+  const tries = [];
+  for (const t of entry.titles) { tries.push(t); const b = baseTitle(t); if (b && b !== t) tries.push(b); }
+  for (const t of [...new Set(tries)]) {
+    try {
+      const d = await omdb({ t, type: entry.movie ? 'movie' : 'series' });
+      if (d && d.imdbID) return d;
+    } catch (err) { if (err.kind === 'key' || err.kind === 'limit' || err.kind === 'network') throw err; }
+  }
+  return null;
+}
+
+async function runImport(entries) {
+  if (!state.apiKey) return importLog('Add your OMDb key at the top of Settings first.', 'sub bad');
+  importing = true;
+  const have = new Set(Object.values(state.items).map(i => normTitle(i.title)));
+  const todo = entries.filter(e => !e.titles.some(t => have.has(normTitle(t)) || have.has(normTitle(baseTitle(t)))));
+  const found = new Map(), missed = [];
+  const RANKST = { watching: 3, watched: 2, plan: 1 };
+  let stopped = '';
+  for (let i = 0; i < todo.length; i++) {
+    importLog(`Matching ${i + 1} of ${todo.length} on IMDb…`);
+    const e = todo[i];
+    let d = null;
+    try { d = await findOnImdb(e); }
+    catch (err) { stopped = err.message; break; }
+    if (!d) { missed.push(e.titles[0]); continue; }
+    const prev = found.get(d.imdbID);
+    if (!prev) found.set(d.imdbID, { d, status: e.status, score: e.score });
+    else {
+      if (RANKST[e.status] > RANKST[prev.status]) prev.status = e.status;
+      prev.score = Math.max(prev.score, e.score);
+    }
+  }
+  let added = 0;
+  const now = Date.now();
+  const sorted = [...found.values()].sort((a, b) => b.score - a.score);
+  sorted.forEach(({ d, status, score }, k) => {
+    if (state.items[d.imdbID]) return;
+    state.items[d.imdbID] = { id: d.imdbID, ...snapshotFrom(d), status, myRating: score >= 1 ? Math.min(10, Math.round(score)) : null, addedAt: now - k, importedAt: now, updatedAt: now, eps: {} };
+    if (status === 'watched') placeInRank(d.imdbID);
+    added++;
+  });
+  syncRank(state);
+  if (added) save();
+  importing = false;
+  const skipped = entries.length - todo.length;
+  importLog(`Added <strong>${added}</strong> show${added === 1 ? '' : 's'}.${skipped ? ` ${skipped} ${skipped === 1 ? 'was' : 'were'} already in your library.` : ''}`
+    + (stopped ? ` Stopped early: ${esc(stopped)} Run it again later to add the rest.` : '')
+    + (missed.length ? `<br>Couldn’t find on IMDb (${missed.length}): ${missed.slice(0, 30).map(esc).join(', ')}${missed.length > 30 ? '…' : ''}. Add these with Search.` : ''),
+    stopped ? 'sub bad' : 'sub ok');
+  if (added) toast(`Imported ${added} shows`);
+}
+
 /* ---------------- GitHub sync ----------------
    The library is kept in a private (secret) gist on the user's GitHub account.
    The token lives only in this device's storage, never in the gist or backups. */
@@ -1521,7 +1822,7 @@ async function gh(path, opts = {}, token = syncCfg.token) {
 }
 
 function syncPayload(s) {
-  return JSON.stringify({ app: 'anilog', version: 2, name: s.name, friends: s.friends, items: s.items, deleted: s.deleted, rank: s.rank, rankAt: s.rankAt }, null, 1);
+  return JSON.stringify({ app: 'anilog', version: 2, name: s.name, friends: s.friends, sent: s.sent, dismissed: s.dismissed, items: s.items, deleted: s.deleted, rank: s.rank, rankAt: s.rankAt }, null, 1);
 }
 
 // Merge two libraries: newest change wins per title, deletions win over older edits.
@@ -1530,6 +1831,10 @@ function mergeStates(a, b) {
   const fr = new Map();
   for (const src of [b, a]) for (const f of src.friends || []) fr.set(f.code, f);
   out.friends = [...fr.values()];
+  const sent = new Map();
+  for (const src of [a, b]) for (const r of src.sent || []) sent.set(r.to + r.id, r);
+  out.sent = [...sent.values()].sort((x, y) => x.at - y.at).slice(-40);
+  out.dismissed = { ...(b.dismissed || {}), ...(a.dismissed || {}) };
   for (const src of [a, b]) for (const [id, t] of Object.entries(src.deleted)) out.deleted[id] = Math.max(out.deleted[id] || 0, t);
   for (const src of [a, b]) for (const [id, it] of Object.entries(src.items)) {
     const cur = out.items[id];
