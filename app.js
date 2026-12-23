@@ -1062,14 +1062,13 @@ function drawDetail() {
         <div class="sub" id="facts"></div>
         ${ok(info.genre) ? `<div class="sub">${esc(info.genre)}</div>` : ''}
         ${detail.d && detail.d.anilist ? `<div class="imdbbox">${pill(detail.d.alScore)}<div><div class="lbl">AniList score</div><div class="sub">Not on IMDb</div></div></div>` : `<div class="imdbbox">${pill(info.imdb)}<div><div class="lbl">IMDb rating</div>${ok(info.votes) ? `<div class="sub">${esc(info.votes)} votes</div>` : `<div class="sub">${info.imdb == null ? 'Not rated yet' : ''}</div>`}</div></div>`}
-        <div id="trailerbtn"></div>
+        <div class="hacts"><span id="trailerbtn"></span><span id="sendbtn"></span></div>
       </div>
     </section>
     <div id="trailer"></div>
     ${detail.error ? `<div class="notice err">${esc(detail.error)}${detail.d || state.items[detail.id] ? ' Showing saved info.' : ''}</div>` : ''}
     <section class="card" id="controls"></section>
     <section class="card" id="friendseen" hidden></section>
-    <section class="card" id="recbox"></section>
     ${ok(info.plot) ? `<section class="card plot"><p id="plottext">${esc(info.plot)}</p><button type="button" class="link plotmore" id="plotmore" hidden>More</button></section>` : ''}
     <section class="card" id="where" hidden></section>
     <section id="related" hidden></section>
@@ -1229,32 +1228,65 @@ function drawFriendNotes(list) {
     b.querySelector('.fntext').textContent = open ? `${b.dataset.who}: ${b.dataset.note}` : b.dataset.note;
   }));
 }
+// Send a show to friends, Instagram-style: a paper plane in the header opens a sheet of faces.
+const PLANE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10.5 13.5M21 3l-6.5 18-4-7.5L3 9.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/></svg>';
 function drawRecommend() {
-  const box = $('#recbox');
+  const box = $('#sendbtn');
   if (!box) return;
-  const id = detail.id;
   if (!state.friends.length) { box.innerHTML = ''; return; }
-  const info = detailInfo();
-  if (!syncCfg.token) {
-    box.innerHTML = `<p class="sub">Turn on GitHub sync in Settings to send recommendations to friends.</p>`;
-    return;
-  }
-  box.innerHTML = `<div class="lbl" style="margin-bottom:8px">Recommend to a friend</div>
-    <div class="chips flush">${state.friends.map(f => {
-      const done = state.sent.some(r => r.to === f.code && r.id === id);
-      return `<button type="button" data-rec="${f.code}" class="${done ? 'on' : ''}">${done ? '✓ ' : ''}${esc(f.name || 'Friend')}</button>`;
-    }).join('')}</div>`;
-  box.querySelectorAll('[data-rec]').forEach(b => b.addEventListener('click', () => {
-    const to = b.dataset.rec;
-    const i = state.sent.findIndex(r => r.to === to && r.id === id);
-    if (i >= 0) { state.sent.splice(i, 1); toast('Recommendation removed'); }
-    else {
-      state.sent.push({ to, id, title: info.title, year: info.year || '', poster: info.poster || '', at: Date.now() });
-      toast(`Sent to ${state.friends.find(f => f.code === to).name || 'friend'}`);
-    }
-    save();
-    drawRecommend();
+  const n = state.sent.filter(r => r.id === detail.id).length;
+  box.innerHTML = `<button type="button" class="sendbtn${n ? ' sent' : ''}" aria-label="Send to a friend">${PLANE}</button>`;
+  box.firstChild.addEventListener('click', openSendSheet);
+}
+
+function openSendSheet() {
+  if (!syncCfg.token) return toast('Turn on GitHub sync in Settings to send shows to friends');
+  const id = detail.id, info = detailInfo();
+  const picked = new Set();
+  const wasSent = code => state.sent.some(r => r.to === code && r.id === id);
+  const sheet = document.createElement('div');
+  sheet.className = 'sheetwrap';
+  sheet.innerHTML = `<div class="sheet" role="dialog" aria-label="Send to">
+    <div class="grab"></div>
+    <div class="sheethead">${posterHTML(info.poster, 'thumb', info.title)}<div><div class="lbl">Send</div><div class="sub">${esc(info.title)}</div></div></div>
+    <div class="sendgrid">${state.friends.map(f => `
+      <button type="button" class="sendto" data-to="${esc(f.code)}">
+        <span class="avatar" style="--h:${hue(f.code)}">${initials(f.name) || '?'}<span class="tick">${CHECK}</span></span>
+        <span class="nm">${esc(f.name || 'Friend')}</span><span class="st"></span>
+      </button>`).join('')}</div>
+    <button type="button" class="btn sendgo" disabled>Send</button>
+  </div>`;
+  document.body.appendChild(sheet);
+  requestAnimationFrame(() => sheet.classList.add('in'));
+  const close = () => { sheet.classList.remove('in'); setTimeout(() => sheet.remove(), 220); };
+  const go = sheet.querySelector('.sendgo');
+  const paint = () => {
+    sheet.querySelectorAll('.sendto').forEach(b => {
+      const to = b.dataset.to, sent = wasSent(to);
+      b.classList.toggle('on', picked.has(to) || sent);
+      b.classList.toggle('done', sent);
+      b.querySelector('.st').textContent = sent ? 'Sent · undo' : '';
+    });
+    go.disabled = !picked.size;
+    go.textContent = picked.size > 1 ? `Send to ${picked.size}` : 'Send';
+  };
+  sheet.addEventListener('click', e => { if (e.target === sheet) close(); });
+  sheet.querySelectorAll('.sendto').forEach(b => b.addEventListener('click', () => {
+    const to = b.dataset.to;
+    if (wasSent(to)) {
+      state.sent = state.sent.filter(r => !(r.to === to && r.id === id));
+      save(); drawRecommend();
+    } else if (picked.has(to)) picked.delete(to); else picked.add(to);
+    paint();
   }));
+  go.addEventListener('click', () => {
+    const at = Date.now();
+    for (const to of picked) state.sent.push({ to, id, title: info.title, year: info.year || '', poster: info.poster || '', at });
+    const names = [...picked].map(c => (state.friends.find(f => f.code === c) || {}).name || 'friend');
+    save(); drawRecommend(); close();
+    toast(`Sent to ${listNames(names)}`);
+  });
+  paint();
 }
 
 const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
