@@ -11,6 +11,7 @@ const STATUSES = [
 ];
 const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Watched' };
 const TABS = { library: 'Library', rank: 'Ranking', search: 'Search', settings: 'Settings' };
+const TABS_JP = { library: 'ライブラリ', rank: 'ランキング', search: '検索', settings: '設定' };
 
 const view = document.getElementById('view');
 const titleEl = document.getElementById('title');
@@ -301,6 +302,7 @@ function render() {
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === activeTab));
   backBtn.hidden = r.name !== 'title';
   titleEl.textContent = r.name === 'title' ? '' : TABS[r.name];
+  titleEl.dataset.jp = r.name === 'title' ? '' : TABS_JP[r.name];
 
   if (r.name === 'title') { viewTitle(r.id, token); window.scrollTo(0, 0); return; }
   ({ library: viewLibrary, rank: viewRank, search: viewSearch, settings: viewSettings })[r.name]();
@@ -314,7 +316,7 @@ backBtn.addEventListener('click', () => {
 window.addEventListener('hashchange', render);
 
 function keyNeeded() {
-  return `<div class="empty"><p>To search and see IMDb ratings, add your free OMDb API key.</p><a class="btn" href="#/settings">Open Settings</a></div>`;
+  return `<div class="empty"><span class="kanji" aria-hidden="true">空</span><p>To search and see IMDb ratings, add your free OMDb API key.</p><a class="btn" href="#/settings">Open Settings</a></div>`;
 }
 
 /* ---------------- library ---------------- */
@@ -360,9 +362,9 @@ function viewLibrary() {
 
   let body;
   if (!items.length) {
-    body = `<div class="empty"><p>Your library is empty. Search for an anime to add it.</p><a class="btn" href="#/search">Search</a></div>`;
+    body = `<div class="empty"><span class="kanji" aria-hidden="true">空</span><p>Your library is empty. Search for an anime to add it.</p><a class="btn" href="#/search">Search</a></div>`;
   } else if (!list.length) {
-    body = `<div class="empty"><p>Nothing in this list yet.</p></div>`;
+    body = `<div class="empty"><span class="kanji" aria-hidden="true">空</span><p>Nothing in this list yet.</p></div>`;
   } else {
     body = `<div class="list">${list.map(i => itemRow(i)).join('')}</div>`;
   }
@@ -388,7 +390,7 @@ const GRIP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 12h
 function viewRank() {
   const ids = state.rank;
   if (!ids.length) {
-    view.innerHTML = `<div class="empty"><p>Mark titles as <strong>Watched</strong> and they’ll show up here so you can rank them.</p><a class="btn" href="#/library">Go to Library</a></div>`;
+    view.innerHTML = `<div class="empty"><span class="kanji" aria-hidden="true">空</span><p>Mark titles as <strong>Watched</strong> and they’ll show up here so you can rank them.</p><a class="btn" href="#/library">Go to Library</a></div>`;
     return;
   }
   view.innerHTML = `
@@ -587,7 +589,7 @@ function renderResults() {
   } else if (s.loading) {
     html += `<div class="loading">Searching…</div>`;
   } else if (s.q.length >= 2 && !s.error && s.page) {
-    html += `<div class="empty"><p>No results for “${esc(s.q)}”. Try the English or Japanese title.</p></div>`;
+    html += `<div class="empty"><span class="kanji" aria-hidden="true">空</span><p>No results for “${esc(s.q)}”. Try the English or Japanese title.</p></div>`;
   } else if (!s.q) {
     html += `<p class="hint">Search by title. Results come from IMDb.</p>`;
   }
