@@ -80,7 +80,7 @@ document.addEventListener('error', e => {
 /* ---------------- state ---------------- */
 
 function normalizeState(s) {
-  const out = { apiKey: '', items: {}, rank: [] };
+  const out = { apiKey: '', items: {}, rank: [], deleted: {}, rankAt: 0 };
   if (!s || typeof s !== 'object') return out;
   if (typeof s.apiKey === 'string') out.apiKey = s.apiKey.trim();
   if (s.items && typeof s.items === 'object') {
@@ -103,8 +103,17 @@ function normalizeState(s) {
         addedAt: Number.isFinite(Number(it.addedAt)) && Number(it.addedAt) > 0 ? Number(it.addedAt) : Date.now(),
         eps,
       };
+      const u = Number(it.updatedAt);
+      out.items[id].updatedAt = Number.isFinite(u) && u > 0 ? u : out.items[id].addedAt;
     }
   }
+  if (s.deleted && typeof s.deleted === 'object') {
+    const cutoff = Date.now() - 180 * 24 * 60 * 60 * 1000;
+    for (const [id, t] of Object.entries(s.deleted)) {
+      if (/^tt\d+$/.test(id) && Number(t) > cutoff && !out.items[id]) out.deleted[id] = Number(t);
+    }
+  }
+  if (Number(s.rankAt) > 0) out.rankAt = Number(s.rankAt);
   if (Array.isArray(s.rank)) out.rank = [...new Set(s.rank.filter(id => typeof id === 'string' && out.items[id]))];
   syncRank(out);
   return out;
@@ -165,7 +174,33 @@ function backupRead() {
   })).catch(() => null);
 }
 
+/* Change stamps: each item records when the user last changed it, deleted
+   items leave a dated marker, and the ranking order has its own date. Sync
+   uses these to merge two devices without losing either side's edits. */
+const itemBody = it => JSON.stringify([it.status, it.myRating, it.eps, it.addedAt]);
+function snapOf(s) {
+  const body = {}, at = {};
+  for (const [id, it] of Object.entries(s.items)) { body[id] = itemBody(it); at[id] = it.updatedAt; }
+  return { body, at, rank: JSON.stringify(s.rank), rankAt: s.rankAt };
+}
+let snap = null;
+function stamp() {
+  const now = Date.now();
+  for (const [id, it] of Object.entries(state.items)) {
+    if (snap.body[id] !== itemBody(it) && (it.updatedAt == null || it.updatedAt === snap.at[id])) it.updatedAt = now;
+    delete state.deleted[id];
+  }
+  for (const id of Object.keys(snap.body)) {
+    if (!state.items[id] && !(state.deleted[id] >= snap.at[id])) state.deleted[id] = now;
+  }
+  if (JSON.stringify(state.rank) !== snap.rank && state.rankAt === snap.rankAt) state.rankAt = now;
+  snap = snapOf(state);
+}
+
 function save() {
+  if (!state.deleted) state.deleted = {};
+  stamp();
+  scheduleSync();
   const str = JSON.stringify(state);
   backupWrite(str);
   try { localStorage.setItem(STORE_KEY, str); return true; }
@@ -177,6 +212,7 @@ function save() {
 }
 
 let state = loadState();
+snap = snapOf(state);
 
 /* ---------------- OMDb API + cache ---------------- */
 
@@ -896,9 +932,11 @@ function viewSettings() {
       <p class="sub" id="keystatus">${state.apiKey ? 'Key saved.' : 'No key yet.'}</p>
     </section>
 
+    ${syncCard()}
+
     <section class="card">
       <h3>Backup</h3>
-      <p class="sub">Your library is stored on this device only. Export a backup now and then so you don’t lose it.</p>
+      <p class="sub">${syncCfg.token ? 'Your library also syncs to GitHub. You can still export a file copy.' : 'Your library is stored on this device only. Export a backup now and then so you don’t lose it, or turn on GitHub sync above.'}</p>
       <div class="btnrow">
         <button type="button" class="btn" id="export">Export backup</button>
         <label class="btn ghost filelabel">Import backup<input type="file" id="file" accept=".json,application/json"></label>
@@ -954,6 +992,7 @@ function viewSettings() {
     saveBtn.disabled = false;
   });
 
+  bindSyncCard();
   $('#export').addEventListener('click', exportBackup);
   $('#file').addEventListener('change', onImportFile);
   confirmTap($('#clearcache'), 'Tap again to clear', () => {
@@ -997,7 +1036,7 @@ function onImportFile(e) {
     let parsed;
     try { parsed = JSON.parse(reader.result); } catch { parsed = null; }
     const next = parsed && typeof parsed === 'object'
-      ? normalizeState({ apiKey: state.apiKey, items: parsed.items, rank: parsed.rank })
+      ? normalizeState({ apiKey: state.apiKey, items: parsed.items, rank: parsed.rank, deleted: state.deleted })
       : null;
     const n = next ? Object.keys(next.items).length : 0;
     if (!n) {
@@ -1016,6 +1055,199 @@ function onImportFile(e) {
   };
   reader.onerror = () => { box.innerHTML = `<p class="sub bad">Couldn’t read that file.</p>`; };
   reader.readAsText(file);
+}
+
+/* ---------------- GitHub sync ----------------
+   The library is kept in a private (secret) gist on the user's GitHub account.
+   The token lives only in this device's storage, never in the gist or backups. */
+
+const SYNC_KEY = 'anilog.sync';
+const GIST_FILE = 'anilog-library.json';
+let syncCfg = (() => { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch { return {}; } })();
+let syncBusy = false, syncAgain = false, syncTimer = null;
+
+function saveSyncCfg() { try { localStorage.setItem(SYNC_KEY, JSON.stringify(syncCfg)); } catch {} }
+
+async function gh(path, opts = {}, token = syncCfg.token) {
+  let res;
+  try {
+    res = await fetch('https://api.github.com' + path, {
+      ...opts,
+      cache: 'no-store',
+      headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
+    });
+  } catch { throw new ApiError('No connection', 'network'); }
+  if (res.status === 401) throw new ApiError('GitHub rejected the token (expired or revoked).', 'key');
+  if (res.status === 403 || res.status === 404) {
+    const e = new ApiError(res.status === 404 ? 'Not found' : 'GitHub refused the request. Make sure the token has the “gist” scope.', res.status === 404 ? 'notfound' : 'key');
+    throw e;
+  }
+  if (!res.ok) throw new ApiError(`GitHub error ${res.status}`, 'other');
+  return res.status === 204 ? null : res.json();
+}
+
+function syncPayload(s) {
+  return JSON.stringify({ app: 'anilog', version: 2, items: s.items, deleted: s.deleted, rank: s.rank, rankAt: s.rankAt }, null, 1);
+}
+
+// Merge two libraries: newest change wins per title, deletions win over older edits.
+function mergeStates(a, b) {
+  const out = { apiKey: a.apiKey, items: {}, deleted: {}, rank: [], rankAt: 0 };
+  for (const src of [a, b]) for (const [id, t] of Object.entries(src.deleted)) out.deleted[id] = Math.max(out.deleted[id] || 0, t);
+  for (const src of [a, b]) for (const [id, it] of Object.entries(src.items)) {
+    const cur = out.items[id];
+    if (!cur || it.updatedAt > cur.updatedAt) out.items[id] = it;
+  }
+  for (const id of Object.keys(out.items)) {
+    if (out.deleted[id] >= out.items[id].updatedAt) delete out.items[id]; else delete out.deleted[id];
+  }
+  const first = b.rankAt > a.rankAt ? b : a, second = first === a ? b : a;
+  out.rankAt = first.rankAt;
+  out.rank = [...new Set([...first.rank, ...second.rank])].filter(id => out.items[id]);
+  syncRank(out);
+  return out;
+}
+
+async function findOrCreateGist() {
+  if (syncCfg.gistId) {
+    try { return await gh('/gists/' + syncCfg.gistId); }
+    catch (err) { if (err.kind !== 'notfound') throw err; }
+  }
+  for (let page = 1; page <= 10; page++) {
+    const list = await gh(`/gists?per_page=100&page=${page}`);
+    const hit = list.find(g => g.files && g.files[GIST_FILE]);
+    if (hit) { syncCfg.gistId = hit.id; saveSyncCfg(); return gh('/gists/' + hit.id); }
+    if (list.length < 100) break;
+  }
+  const made = await gh('/gists', { method: 'POST', body: JSON.stringify({
+    description: 'AniLog library (synced by the AniLog app)', public: false,
+    files: { [GIST_FILE]: { content: syncPayload(state) } },
+  }) });
+  syncCfg.gistId = made.id; saveSyncCfg();
+  return made;
+}
+
+async function syncNow({ manual = false } = {}) {
+  if (!syncCfg.token) return;
+  if (syncBusy) { syncAgain = true; return; }
+  syncBusy = true;
+  clearTimeout(syncTimer);
+  try {
+    const gist = await findOrCreateGist();
+    const f = gist.files[GIST_FILE];
+    let text = f ? f.content : '';
+    if (f && f.truncated && f.raw_url) text = await (await fetch(f.raw_url, { cache: 'no-store' })).text();
+    let remote = null;
+    try { remote = normalizeState(JSON.parse(text)); } catch {}
+    const before = JSON.stringify([state.items, state.rank]);
+    const merged = remote ? mergeStates(state, remote) : state;
+    if (merged !== state) {
+      state = merged;
+      snap = snapOf(state);
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch {}
+      backupWrite(JSON.stringify(state));
+    }
+    const out = syncPayload(state);
+    if (!remote || out !== syncPayload(remote)) {
+      await gh('/gists/' + syncCfg.gistId, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILE]: { content: out } } }) });
+    }
+    syncCfg.lastSync = Date.now();
+    syncCfg.error = '';
+    saveSyncCfg();
+    if (before !== JSON.stringify([state.items, state.rank])) {
+      const r = parseRoute();
+      if (r.name === 'library' || r.name === 'rank') render();
+    }
+    if (manual) toast('Synced');
+  } catch (err) {
+    if (err.kind !== 'network' || manual) {
+      syncCfg.error = err.message; saveSyncCfg();
+      if (manual || err.kind === 'key') toast('Sync failed: ' + err.message);
+    }
+  } finally {
+    syncBusy = false;
+    if (parseRoute().name === 'settings') updateSyncStatus();
+    if (syncAgain) { syncAgain = false; syncNow(); }
+  }
+}
+
+function scheduleSync() {
+  if (!syncCfg.token) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => syncNow(), 1500);
+}
+
+function ago(t) {
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return new Date(t).toLocaleDateString();
+}
+
+function syncCard() {
+  if (!syncCfg.token) return `
+    <section class="card" id="synccard">
+      <h3>Sync with GitHub</h3>
+      <p class="sub">Keep your library in a private gist on your GitHub account, so it survives deleting the app and shows up on every device you connect.</p>
+      <p class="sub">1. <a href="https://github.com/settings/tokens/new?scopes=gist&amp;description=AniLog%20sync" target="_blank" rel="noopener">Create a token ↗</a> — only the <strong>gist</strong> box needs to be checked. Pick “No expiration” so you don’t have to redo this.<br>2. Copy the token and paste it here.</p>
+      <div class="field">
+        <input id="ghtoken" type="password" placeholder="ghp_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button type="button" class="btn" id="ghconnect">Connect</button>
+      </div>
+      <p class="sub" id="syncstatus"></p>
+    </section>`;
+  return `
+    <section class="card" id="synccard">
+      <h3>Sync with GitHub</h3>
+      <p class="sub">Connected${syncCfg.login ? ' as <strong>' + esc(syncCfg.login) + '</strong>' : ''}. Changes sync automatically.</p>
+      <p class="sub" id="syncstatus"></p>
+      <div class="btnrow">
+        <button type="button" class="btn" id="syncnow">Sync now</button>
+        ${syncCfg.gistId ? `<a class="btn ghost" href="https://gist.github.com/${esc(syncCfg.gistId)}" target="_blank" rel="noopener">View gist</a>` : ''}
+        <button type="button" class="btn ghost" id="ghdisconnect">Disconnect</button>
+      </div>
+    </section>`;
+}
+
+function updateSyncStatus() {
+  const el = $('#syncstatus');
+  if (!el || !syncCfg.token) return;
+  if (syncBusy) { el.className = 'sub'; el.textContent = 'Syncing…'; return; }
+  if (syncCfg.error) { el.className = 'sub bad'; el.textContent = syncCfg.error; return; }
+  el.className = 'sub ok';
+  el.textContent = syncCfg.lastSync ? 'Last synced ' + ago(syncCfg.lastSync) + '.' : 'Not synced yet.';
+}
+
+function bindSyncCard() {
+  const connect = $('#ghconnect');
+  if (connect) connect.addEventListener('click', async () => {
+    const t = $('#ghtoken').value.trim();
+    const st = $('#syncstatus');
+    if (!t) return;
+    connect.disabled = true;
+    st.className = 'sub'; st.textContent = 'Checking token…';
+    try {
+      const me = await gh('/user', {}, t);
+      syncCfg = { token: t, login: me.login };
+      saveSyncCfg();
+      st.textContent = 'Connected. Syncing…';
+      await syncNow({ manual: true });
+      viewSettings();
+    } catch (err) {
+      st.className = 'sub bad'; st.textContent = err.message;
+      connect.disabled = false;
+    }
+  });
+  const now = $('#syncnow');
+  if (now) now.addEventListener('click', () => { syncNow({ manual: true }); updateSyncStatus(); });
+  const dis = $('#ghdisconnect');
+  if (dis) confirmTap(dis, 'Tap again to disconnect', () => {
+    syncCfg = {}; saveSyncCfg();
+    toast('Disconnected. Your gist is still on GitHub.');
+    viewSettings();
+  });
+  updateSyncStatus();
 }
 
 /* ---------------- boot ---------------- */
@@ -1042,6 +1274,10 @@ backupRead().then(str => {
     }
   }
   if (local != null && local !== str) backupWrite(local);
+}).finally(() => syncNow());
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') syncNow();
 });
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
