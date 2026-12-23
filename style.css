@@ -631,3 +631,27 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 .wsrow:active { background: var(--raised); }
 .wsrow > span { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .wsrow .poster { width: 36px; height: 52px; border-radius: 6px; }
+
+/* watch order */
+.sechead { display: flex; align-items: baseline; justify-content: space-between; padding-right: 16px; }
+.worow { text-decoration: none; }
+.worow.cur { background: var(--accent-soft); }
+.wonum { width: 20px; flex: none; text-align: right; font-size: 13px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+.worow > span:nth-child(3) { flex: 1; }
+.wost { flex: none; display: flex; align-items: center; font-size: 11.5px; color: var(--muted); }
+.wost.watched { color: var(--accent); }
+.wost svg { width: 18px; height: 18px; }
+
+/* anime / manga switch, inside the library toolbar */
+.modesw { display: inline-flex; padding: 3px; border-radius: 99px; background: var(--chip); }
+.modesw button { padding: 5px 12px; border: 0; border-radius: 99px; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.modesw button.on { background: var(--raised); color: var(--text); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3); }
+
+/* manga chapters */
+.chaprow { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.stepper { display: flex; align-items: center; border-radius: 99px; background: var(--chip); }
+.stepper button { width: 38px; height: 38px; border: 0; background: none; color: var(--text); font: inherit; font-size: 20px; cursor: pointer; }
+.stepper input { width: 56px; border: 0; background: none; color: var(--text); font: inherit; font-size: 17px; font-weight: 700; text-align: center; -moz-appearance: textfield; }
+.stepper input::-webkit-outer-spin-button, .stepper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.chbar { height: 4px; margin-top: 12px; border-radius: 2px; background: var(--chip); overflow: hidden; }
+.chbar span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }

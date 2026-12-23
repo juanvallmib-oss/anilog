@@ -10,6 +10,9 @@ const STATUSES = [
   { key: 'watched', label: 'Watched' },
 ];
 const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Watched' };
+const MANGA_LABEL = { plan: 'Plan to read', watching: 'Reading', watched: 'Read' };
+const isManga = it => !!it && it.type === 'manga';
+const stLabel = (it, st = it && it.status) => (isManga(it) ? MANGA_LABEL : STATUS_LABEL)[st];
 const TABS = { library: 'Library', rank: 'Ranking', discover: 'For You', friends: 'Friends', settings: 'Settings' };
 
 const view = document.getElementById('view');
@@ -155,7 +158,7 @@ function normalizeState(s) {
   const out = { apiKey: '', items: {}, rank: [], deleted: {}, rankAt: 0, name: '', friends: [], sent: [], dismissed: {}, hidden: {}, hearts: {} };
   // hearts: "<friend code>:<their show id>" -> { on, t, n }; n fingerprints the note, so a heart lapses when the note changes.
   if (s && s.hearts && typeof s.hearts === 'object') for (const [k, v] of Object.entries(s.hearts)) {
-    if (/^[0-9a-f]{20,40}:(tt|al)\d+$/i.test(k) && v && typeof v === 'object' && Number(v.t) > 0 && typeof v.n === 'string') out.hearts[k] = { on: !!v.on, t: Number(v.t), n: v.n.slice(0, 12) };
+    if (/^[0-9a-f]{20,40}:(tt|al|mg)\d+$/i.test(k) && v && typeof v === 'object' && Number(v.t) > 0 && typeof v.n === 'string') out.hearts[k] = { on: !!v.on, t: Number(v.t), n: v.n.slice(0, 12) };
   }
   // hidden: AniList id -> { on, t, title }; "on: false" entries remember an un-hide so sync doesn't undo it.
   if (s && s.hidden && typeof s.hidden === 'object') for (const [k, v] of Object.entries(s.hidden)) {
@@ -163,10 +166,10 @@ function normalizeState(s) {
   }
   if (s && Array.isArray(s.sent)) {
     const cutoff = Date.now() - 60 * 24 * 60 * 60 * 1000;
-    out.sent = s.sent.filter(r => r && /^[0-9a-f]{20,40}$/i.test(r.to) && /^(tt|al)\d+$/.test(r.id) && Number(r.at) > cutoff)
+    out.sent = s.sent.filter(r => r && /^[0-9a-f]{20,40}$/i.test(r.to) && /^(tt|al|mg)\d+$/.test(r.id) && Number(r.at) > cutoff)
       .map(r => ({ to: r.to, id: r.id, title: String(r.title || ''), year: String(r.year || ''), poster: cleanPoster(r.poster), at: Number(r.at) })).slice(-40);
   }
-  if (s && s.dismissed && typeof s.dismissed === 'object') for (const k of Object.keys(s.dismissed)) if (/^[0-9a-f]{20,40}:(tt|al)\d+$/i.test(k)) out.dismissed[k] = true;
+  if (s && s.dismissed && typeof s.dismissed === 'object') for (const k of Object.keys(s.dismissed)) if (/^[0-9a-f]{20,40}:(tt|al|mg)\d+$/i.test(k)) out.dismissed[k] = true;
   if (typeof s === 'object' && s && typeof s.name === 'string') out.name = s.name.trim().slice(0, 40);
   if (s && Array.isArray(s.friends)) {
     const seen = new Set();
@@ -178,7 +181,7 @@ function normalizeState(s) {
   if (typeof s.apiKey === 'string') out.apiKey = s.apiKey.trim();
   if (s.items && typeof s.items === 'object') {
     for (const [id, it] of Object.entries(s.items)) {
-      if (!/^(tt|al)\d+$/.test(id) || !it || typeof it !== 'object') continue;
+      if (!/^(tt|al|mg)\d+$/.test(id) || !it || typeof it !== 'object') continue;
       const eps = {};
       if (it.eps && typeof it.eps === 'object') {
         // A tick is either a date (ms) or true for ticks made before dates were saved.
@@ -190,13 +193,14 @@ function normalizeState(s) {
         title: typeof it.title === 'string' && it.title ? it.title : id,
         year: typeof it.year === 'string' ? it.year : '',
         poster: cleanPoster(it.poster),
-        type: it.type === 'movie' ? 'movie' : 'series',
+        type: it.type === 'movie' || it.type === 'manga' ? it.type : 'series',
         imdbRating: typeof it.imdbRating === 'string' ? it.imdbRating : 'N/A',
         status: STATUS_LABEL[it.status] ? it.status : 'plan',
         myRating: Number.isInteger(r) && r >= 1 && r <= 10 ? r : null,
         addedAt: Number.isFinite(Number(it.addedAt)) && Number(it.addedAt) > 0 ? Number(it.addedAt) : Date.now(),
         eps,
       };
+      if (Number.isInteger(it.ch) && it.ch > 0) out.items[id].ch = Math.min(it.ch, 99999);
       if (Number(it.importedAt) > 0) out.items[id].importedAt = Number(it.importedAt);
       if (Number(it.watchedAt) > 1e12) out.items[id].watchedAt = Number(it.watchedAt);
       if (typeof it.note === 'string' && it.note.trim()) out.items[id].note = it.note.trim().slice(0, NOTE_MAX);
@@ -207,7 +211,7 @@ function normalizeState(s) {
   if (s.deleted && typeof s.deleted === 'object') {
     const cutoff = Date.now() - 180 * 24 * 60 * 60 * 1000;
     for (const [id, t] of Object.entries(s.deleted)) {
-      if (/^(tt|al)\d+$/.test(id) && Number(t) > cutoff && !out.items[id]) out.deleted[id] = Number(t);
+      if (/^(tt|al|mg)\d+$/.test(id) && Number(t) > cutoff && !out.items[id]) out.deleted[id] = Number(t);
     }
   }
   if (Number(s.rankAt) > 0) out.rankAt = Number(s.rankAt);
@@ -218,7 +222,7 @@ function normalizeState(s) {
 
 // Rank holds exactly the watched items: drop others, append any missing.
 function syncRank(s) {
-  const watched = Object.values(s.items).filter(i => i.status === 'watched');
+  const watched = Object.values(s.items).filter(i => i.status === 'watched' && !isManga(i));
   const ids = new Set(watched.map(i => i.id));
   const rank = s.rank.filter(id => ids.has(id));
   const inRank = new Set(rank);
@@ -228,6 +232,7 @@ function syncRank(s) {
 
 // Insert a newly watched title by its rating (after everything rated equal or higher).
 function placeInRank(id) {
+  if (isManga(state.items[id])) return; // manga isn't ranked with anime
   state.rank = state.rank.filter(x => x !== id);
   const r = state.items[id].myRating;
   let idx = state.rank.length;
@@ -275,7 +280,7 @@ function backupRead() {
    items leave a dated marker, and the ranking order has its own date. Sync
    uses these to merge two devices without losing either side's edits. */
 const NOTE_MAX = 60;
-const itemBody = it => JSON.stringify([it.status, it.myRating, it.eps, it.addedAt, it.note || '']);
+const itemBody = it => JSON.stringify([it.status, it.myRating, it.eps, it.addedAt, it.note || '', it.ch || 0]);
 function snapOf(s) {
   const body = {}, at = {};
   for (const [id, it] of Object.entries(s.items)) { body[id] = itemBody(it); at[id] = it.updatedAt; }
@@ -455,7 +460,7 @@ const scrollPos = {};
 
 function parseRoute() {
   const [name, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  if (name === 'title' && /^(tt|al)\d+$/.test(arg || '')) return { name: 'title', id: arg };
+  if (name === 'title' && /^(tt|al|mg)\d+$/.test(arg || '')) return { name: 'title', id: arg };
   if (name === 'stats') return { name: 'stats' };
   if (name === 'search') return { name: 'library' };
   if (name === 'friend' && /^[0-9a-f]{20,40}$/i.test(arg || '')) return { name: 'friend', code: arg };
@@ -504,6 +509,7 @@ function keyNeeded() {
 let libFilter = 'all';
 let libSort = 'added';
 let libGenre = '';
+let libMode = (() => { try { return localStorage.getItem('anilog.libmode') === 'manga' ? 'manga' : 'anime'; } catch { return 'anime'; } })();
 const yearOf = i => { const m = /\d{4}/.exec(i.year || ''); return m ? Number(m[0]) : null; };
 const genresOf = id => { const c = alCacheGet(id); return (c && c.m && c.m.genres) || []; };
 
@@ -537,11 +543,13 @@ function itemRow(i, extra = '') {
 }
 
 function viewLibrary() {
-  const items = Object.values(state.items);
+  const manga = libMode === 'manga';
+  const everything = Object.values(state.items);
+  const items = everything.filter(i => isManga(i) === manga);
   const counts = { all: items.length, watching: 0, watched: 0, plan: 0 };
   items.forEach(i => counts[i.status]++);
-  const filters = [['all', 'All'], ['watching', 'Watching'], ['watched', 'Watched'], ['plan', 'Plan']];
-  const sorts = [['added', 'Recently added'], ['mine', 'My rating'], ['imdb', 'IMDb rating'], ['title', 'Title'], ['year', 'Year']];
+  const filters = manga ? [['all', 'All'], ['watching', 'Reading'], ['watched', 'Read'], ['plan', 'Plan']] : [['all', 'All'], ['watching', 'Watching'], ['watched', 'Watched'], ['plan', 'Plan']];
+  const sorts = [['added', 'Recently added'], ['mine', 'My rating'], ['imdb', manga ? 'Score' : 'IMDb rating'], ['title', 'Title'], ['year', 'Year']];
   const genres = [...new Set(items.flatMap(i => genresOf(i.id)))].sort();
   if (libGenre && !genres.includes(libGenre)) libGenre = '';
 
@@ -549,15 +557,15 @@ function viewLibrary() {
   for (const f of state.friends) loadFriend(f.code);
   const body = $('#libbody');
   mountSearch();
-  if (!items.length) {
+  if (!everything.length) {
     body.innerHTML = `<div class="empty"><p>Your library is empty. Search for an anime above to add it, or import your list in Settings.</p></div>`;
     return;
   }
   body.innerHTML = `
-    ${statsStrip()}
-    <div id="upnext"></div>
+    ${manga ? '' : `${statsStrip()}
+    <div id="upnext"></div>`}
     <div class="seg">${filters.map(([k, l]) => `<button type="button" data-filter="${k}" class="${k === libFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
-    <div class="toolbar"><span class="sub" id="libcount"></span>
+    <div class="toolbar"><span class="modesw"><button type="button" data-mode="anime" class="${manga ? '' : 'on'}">Anime</button><button type="button" data-mode="manga" class="${manga ? 'on' : ''}">Manga</button></span>
       <span class="selects">
         ${genres.length ? `<select id="libgenre" aria-label="Genre"><option value="">All genres</option>${genres.map(g => `<option ${g === libGenre ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}
         <select id="libsort" aria-label="Sort">${sorts.map(([k, l]) => `<option value="${k}" ${k === libSort ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -568,17 +576,24 @@ function viewLibrary() {
     let list = libFilter === 'all' ? items : items.filter(i => i.status === libFilter);
     if (libGenre) list = list.filter(i => genresOf(i.id).includes(libGenre));
     list = sortItems(list, libSort);
-    $('#libcount').textContent = `${list.length} title${list.length === 1 ? '' : 's'}`;
     $('#libgrid').innerHTML = list.length ? `<div class="grid">${list.map(i => tileHTML(`#/title/${i.id}`, {
       poster: i.poster, title: i.title,
-      sub: libSort === 'year' ? i.year : libFilter === 'all' ? STATUS_LABEL[i.status] : i.year,
+      sub: libSort === 'year' ? i.year : libFilter === 'all' ? stLabel(i) : i.year,
       tl: num(i.imdbRating) != null ? `<span class="pill ${rClass(num(i.imdbRating))}">${fmt(num(i.imdbRating))}</span>` : '',
       tr: i.myRating != null ? `<span class="you">★ ${i.myRating}</span>` : '',
-    })).join('')}</div>` : `<div class="empty"><p>${libGenre ? 'Nothing matches.' : 'Nothing in this list yet.'}</p></div>`;
+    })).join('')}</div>` : `<div class="empty"><p>${libGenre ? 'Nothing matches.' : manga && !items.length ? 'No manga yet. Search above to add some.' : 'Nothing in this list yet.'}</p></div>`;
   };
   drawGrid();
+  body.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.mode === libMode) return;
+    libMode = b.dataset.mode;
+    try { localStorage.setItem('anilog.libmode', libMode); } catch {}
+    libFilter = 'all'; libGenre = '';
+    search.seq++; search.q = ''; search.results = []; search.more = false; search.loading = false; search.error = '';
+    viewLibrary();
+  }));
   drawUpNext();
-  const airing = items.filter(i => i.status === 'watching' && i.type !== 'movie');
+  const airing = manga ? [] : items.filter(i => i.status === 'watching' && i.type === 'series');
   if (airing.length) loadAiring(airing).then(() => { if (parseRoute().name === 'library') drawUpNext(); });
 
   body.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {
@@ -759,8 +774,8 @@ let pendingQuery = null;
 function searchBarHTML() {
   const types = [['', 'All'], ['series', 'Series'], ['movie', 'Movies']];
   return `
-    <div class="searchbar"><input id="q" type="search" placeholder="Search anime, e.g. Frieren" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" value="${esc(search.q)}"><button type="button" id="qclear" class="qclear" aria-label="Clear search"${search.q ? '' : ' hidden'}>&times;</button></div>
-    <div id="searchpane"><div class="seg" id="stype">${types.map(([k, l]) => `<button type="button" data-type="${k}" class="${k === search.type ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="searchbar"><input id="q" type="search" placeholder="${libMode === 'manga' ? 'Search manga, e.g. Berserk' : 'Search anime, e.g. Frieren'}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" value="${esc(search.q)}"><button type="button" id="qclear" class="qclear" aria-label="Clear search"${search.q ? '' : ' hidden'}>&times;</button></div>
+    <div id="searchpane"><div class="seg" id="stype"${libMode === 'manga' ? ' style="display:none"' : ''}>${types.map(([k, l]) => `<button type="button" data-type="${k}" class="${k === search.type ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div id="sres"></div></div>`;
 }
 // While there's text in the bar, results replace the library; empty bar = library.
@@ -816,9 +831,9 @@ async function runSearch(raw, page) {
   search.loading = true;
   renderResults();
   try {
-    // AniList only lists anime, so nothing else can show up here.
-    const fmt = search.type === 'movie' ? '[MOVIE]' : search.type === 'series' ? '[TV, TV_SHORT, ONA, OVA]' : '[TV, TV_SHORT, ONA, OVA, MOVIE, SPECIAL]';
-    const data = await al(`query($s: String, $p: Int) { Page(page: $p, perPage: 24) { pageInfo { hasNextPage } media(search: $s, type: ANIME, isAdult: false, format_in: ${fmt}, sort: [SEARCH_MATCH, POPULARITY_DESC]) { ${AL_FIELDS} } } }`, { s: q, p: page });
+    const data = libMode === 'manga'
+      ? await al(`query($s: String, $p: Int) { Page(page: $p, perPage: 24) { pageInfo { hasNextPage } media(search: $s, type: MANGA, isAdult: false, format_in: [MANGA, ONE_SHOT], sort: [SEARCH_MATCH, POPULARITY_DESC]) { id format title { romaji english } averageScore startDate { year } coverImage { large } } } }`, { s: q, p: page })
+      : await animeSearch(q, page);
     if (seq !== search.seq) return;
     const seen = new Set(search.results.map(m => m.id));
     for (const m of data.Page.media) if (!seen.has(m.id)) { seen.add(m.id); search.results.push(m); }
@@ -830,6 +845,14 @@ async function runSearch(raw, page) {
   }
   search.loading = false;
   renderResults();
+}
+
+function animeSearch(q, page) {
+  {
+    // AniList only lists anime, so nothing else can show up here.
+    const fmt = search.type === 'movie' ? '[MOVIE]' : search.type === 'series' ? '[TV, TV_SHORT, ONA, OVA]' : '[TV, TV_SHORT, ONA, OVA, MOVIE, SPECIAL]';
+    return al(`query($s: String, $p: Int) { Page(page: $p, perPage: 24) { pageInfo { hasNextPage } media(search: $s, type: ANIME, isAdult: false, format_in: ${fmt}, sort: [SEARCH_MATCH, POPULARITY_DESC]) { ${AL_FIELDS} } } }`, { s: q, p: page });
+  }
 }
 
 // Recent searches, kept on this device only.
@@ -847,7 +870,13 @@ function libraryMatch(m) {
   try { tt = localStorage.getItem(CACHE_PREFIX + 'almap2.' + m.id); } catch {}
   if (tt && state.items[tt]) return state.items[tt];
   const names = [normTitle(m.title && m.title.english), normTitle(m.title && m.title.romaji)].filter(Boolean);
-  return Object.values(state.items).find(i => names.includes(normTitle(i.title))) || null;
+  return Object.values(state.items).find(i => !isManga(i) && names.includes(normTitle(i.title))) || null;
+}
+function mgTile(m) {
+  const sc = m.averageScore ? m.averageScore / 10 : null, id = 'mg' + m.id, lib = state.items[id];
+  return tileHTML('#/title/' + id, { poster: m.coverImage && m.coverImage.large, title: alName(m),
+    sub: [m.startDate && m.startDate.year, m.format === 'ONE_SHOT' ? 'One-shot' : 'Manga'].filter(Boolean).join(' · '),
+    tl: sc ? pill(sc) : '', tr: lib ? `<span class="you">${stLabel(lib)}</span>` : '' });
 }
 function renderResults() {
   const box = $('#sres');
@@ -857,6 +886,7 @@ function renderResults() {
   if (s.error) html += `<div class="notice err">${esc(s.error)}</div>`;
   if (s.results.length) {
     html += `<div class="grid">${s.results.map(m => {
+      if (libMode === 'manga') return mgTile(m);
       const lib = libraryMatch(m);
       const fmtLabel = m.format === 'MOVIE' ? 'Movie' : m.format === 'SPECIAL' ? 'Special' : m.format === 'OVA' ? 'OVA' : 'Series';
       return alTile(m, [m.seasonYear, fmtLabel].filter(Boolean).join(' · '), { hide: false, tr: lib ? `<span class="you">${STATUS_LABEL[lib.status]}</span>` : '' });
@@ -900,7 +930,7 @@ function snapshotFrom(d) {
     title: d.Title || '',
     year: d.Year && d.Year !== 'N/A' ? d.Year : '',
     poster: cleanPoster(d.Poster),
-    type: d.Type === 'movie' ? 'movie' : 'series',
+    type: d.Type === 'movie' || d.Type === 'manga' ? d.Type : 'series',
     imdbRating: d.imdbRating || 'N/A',
   };
 }
@@ -929,7 +959,7 @@ function setStatus(id, status) {
   if (status === 'watched' && was !== 'watched') { placeInRank(id); if (!created || it.type === 'movie') it.watchedAt = Date.now(); }
   syncRank(state);
   save();
-  if (created) toast(`Added to ${STATUS_LABEL[status]}`);
+  if (created) toast(`Added to ${stLabel(it, status)}`);
 }
 
 function setRating(id, n) {
@@ -988,7 +1018,7 @@ async function loadAniTitle(id) {
   return e;
 }
 async function viewTitle(id, token) {
-  if (id.startsWith('al')) return viewAniTitle(id, token);
+  if (id.startsWith('al') || id.startsWith('mg')) return viewAniTitle(id, token);
   const cached = cacheRead(id);
   detail = { id, e: cached, d: cached ? cached.d : null, season: null, loadingSeasons: false, seasonErrors: [], error: '' };
   const lib = state.items[id];
@@ -1023,13 +1053,35 @@ async function viewTitle(id, token) {
   }
 }
 
+async function loadMangaTitle(id) {
+  const cached = cacheRead(id);
+  if (cached && Date.now() - cached.t < AL_TTL) return cached;
+  const data = await al(`query($id: Int) { Media(id: $id, type: MANGA) { id format chapters volumes status startDate { year } endDate { year }
+    title { english romaji native } description(asHtml: false) genres averageScore coverImage { large } } }`, { id: Number(id.slice(2)) });
+  const m = data.Media;
+  const y1 = m.startDate && m.startDate.year, y2 = m.endDate && m.endDate.year;
+  const plot = String(m.description || '').replace(/<[^>]*>/g, ' ').replace(/\(Source:[^)]*\)/gi, '').replace(/\s+/g, ' ').trim();
+  const sc = m.averageScore ? m.averageScore / 10 : null;
+  const d = {
+    Title: (m.title && (m.title.english || m.title.romaji)) || 'Untitled', Type: 'manga', format: m.format || 'MANGA',
+    Year: y1 ? (y2 && y2 !== y1 ? `${y1}–${y2}` : m.status === 'RELEASING' ? `${y1}–` : String(y1)) : '',
+    Poster: (m.coverImage && m.coverImage.large) || 'N/A', imdbRating: sc ? sc.toFixed(1) : 'N/A', imdbVotes: 'N/A',
+    Genre: (m.genres || []).join(', '), Runtime: 'N/A', Plot: plot.length > 600 ? plot.slice(0, 597) + '…' : plot || 'N/A',
+    anilist: true, alScore: sc, chapters: m.chapters || 0, volumes: m.volumes || 0, status: m.status || '',
+    native: (m.title && m.title.native) || '',
+  };
+  const e = { t: Date.now(), d, s: {} };
+  cacheWrite(id, e);
+  return e;
+}
+
 async function viewAniTitle(id, token) {
   const cached = cacheRead(id);
   detail = { id, e: cached, d: cached ? cached.d : null, season: null, loadingSeasons: false, seasonErrors: [], error: '' };
   if (detail.d || state.items[id]) { drawDetail(); drawEpisodes(); }
   else view.innerHTML = '<div class="loading">Loading…</div>';
   try {
-    const e = await loadAniTitle(id);
+    const e = await (id.startsWith('mg') ? loadMangaTitle(id) : loadAniTitle(id));
     if (token !== renderToken) return;
     detail.e = e; detail.d = e.d;
     refreshSnapshot(id, e.d);
@@ -1044,7 +1096,7 @@ function detailInfo() {
   const d = detail.d;
   if (d) {
     return {
-      title: d.Title, year: d.Year, poster: cleanPoster(d.Poster), type: d.Type === 'movie' ? 'movie' : 'series',
+      title: d.Title, year: d.Year, poster: cleanPoster(d.Poster), type: d.Type === 'movie' || d.Type === 'manga' ? d.Type : 'series',
       imdb: num(d.imdbRating), votes: d.imdbVotes, genre: d.Genre, runtime: d.Runtime, plot: d.Plot,
     };
   }
@@ -1062,11 +1114,11 @@ function drawDetail() {
       <div class="hmeta">
         <h2>${esc(info.title)}</h2>
         <div class="native" id="native"></div>
-        <div class="sub">${esc([info.year, info.type === 'movie' ? 'Movie' : 'Series', info.runtime].filter(ok).join(' · '))}</div>
+        <div class="sub">${esc([info.year, info.type === 'movie' ? 'Movie' : info.type === 'manga' ? (detail.d && detail.d.format === 'ONE_SHOT' ? 'One-shot' : 'Manga') : 'Series', info.runtime].filter(ok).join(' · '))}</div>
         <div class="sub" id="facts"></div>
         <div class="sub airline" id="airline"></div>
         ${ok(info.genre) ? `<div class="sub">${esc(info.genre)}</div>` : ''}
-        ${detail.d && detail.d.anilist ? `<div class="imdbbox">${pill(detail.d.alScore)}<div><div class="lbl">AniList score</div><div class="sub">Not on IMDb</div></div></div>` : `<div class="imdbbox">${pill(info.imdb)}<div><div class="lbl">IMDb rating</div>${ok(info.votes) ? `<div class="sub">${esc(info.votes)} votes</div>` : `<div class="sub">${info.imdb == null ? 'Not rated yet' : ''}</div>`}</div></div>`}
+        ${detail.d && detail.d.anilist ? `<div class="imdbbox">${pill(detail.d.alScore)}<div><div class="lbl">AniList score</div><div class="sub">${detail.d.Type === 'manga' ? esc([detail.d.chapters ? detail.d.chapters + ' chapters' : '', detail.d.volumes ? detail.d.volumes + ' volumes' : ''].filter(Boolean).join(' · ')) : 'Not on IMDb'}</div></div></div>` : `<div class="imdbbox">${pill(info.imdb)}<div><div class="lbl">IMDb rating</div>${ok(info.votes) ? `<div class="sub">${esc(info.votes)} votes</div>` : `<div class="sub">${info.imdb == null ? 'Not rated yet' : ''}</div>`}</div></div>`}
         <div class="hacts"><span id="trailerbtn"></span><span id="sendbtn"></span></div>
       </div>
     </section>
@@ -1078,9 +1130,11 @@ function drawDetail() {
     <section class="card" id="where" hidden></section>
     <section id="related" hidden></section>
     ${info.type === 'series' ? '<section id="eps"></section>' : ''}
-    <p class="foot">${detail.id.startsWith('al') ? `<a href="https://anilist.co/anime/${detail.id.slice(2)}" target="_blank" rel="noopener">View on AniList</a>` : `<a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a> · <button type="button" class="link wrongshow" id="wrongshow">Wrong show?</button>`}</p>`;
+    ${info.type === 'manga' ? '<section class="card" id="chap"></section>' : ''}
+    <p class="foot">${detail.id.startsWith('mg') ? `<a href="https://anilist.co/manga/${detail.id.slice(2)}" target="_blank" rel="noopener">View on AniList</a>` : detail.id.startsWith('al') ? `<a href="https://anilist.co/anime/${detail.id.slice(2)}" target="_blank" rel="noopener">View on AniList</a>` : `<a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a> · <button type="button" class="link wrongshow" id="wrongshow">Wrong show?</button>`}</p>`;
 
-  loadAniDetails(detail.id, info);
+  if (info.type === 'manga') { const nv = $('#native'); if (nv && detail.d && detail.d.native) nv.textContent = detail.d.native; }
+  else loadAniDetails(detail.id, info);
   drawAirLine(info);
   const ws = $('#wrongshow');
   if (ws) ws.addEventListener('click', () => openWrongShow(detail.id, info));
@@ -1117,7 +1171,7 @@ function drawControls() {
   const mine = lib ? lib.myRating : null;
   const rankIdx = lib && lib.status === 'watched' ? state.rank.indexOf(id) : -1;
   box.innerHTML = `
-    <div class="seg">${STATUSES.map(s => `<button type="button" data-status="${s.key}" class="${lib && lib.status === s.key ? 'on' : ''}">${s.label}</button>`).join('')}</div>
+    <div class="seg">${STATUSES.map(s => `<button type="button" data-status="${s.key}" class="${lib && lib.status === s.key ? 'on' : ''}">${(detail.d ? detail.d.Type === 'manga' : isManga(lib)) ? MANGA_LABEL[s.key] : s.label}</button>`).join('')}</div>
     <div class="ratehead"><span class="lbl">Your rating</span><span class="mine big">${mine ? mine + ' / 10' : 'Not rated'}</span></div>
     <div class="rate">${Array.from({ length: 10 }, (_, i) => i + 1).map(n =>
       `<button type="button" data-rate="${n}" class="${mine && n <= mine ? 'on' : ''} ${mine === n ? 'cur' : ''}" aria-label="Rate ${n}">${n}</button>`).join('')}</div>
@@ -1128,6 +1182,34 @@ function drawControls() {
   drawRecommend();
   drawFriendsSeen();
   drawNote();
+  drawChapters();
+}
+
+// Manga: one stepper for chapters read, instead of an episode list.
+function drawChapters() {
+  const box = $('#chap');
+  if (!box || !detail) return;
+  const it = state.items[detail.id], d = detail.d || {};
+  const total = d.chapters || 0, ch = (it && it.ch) || 0;
+  box.innerHTML = `<div class="chaprow"><div><div class="lbl">Chapters read</div><div class="sub">${total ? `of ${total}` : d.status === 'RELEASING' ? 'Still coming out' : ''}</div></div>
+    <div class="stepper"><button type="button" data-ch="-1" aria-label="One chapter less">−</button><input id="chin" type="number" inputmode="numeric" min="0" value="${ch}" aria-label="Chapters read"><button type="button" data-ch="1" aria-label="One chapter more">+</button></div></div>
+    ${total ? `<div class="chbar"><span style="width:${Math.min(100, ch / total * 100).toFixed(1)}%"></span></div>` : ''}`;
+  const setCh = n => {
+    n = Math.max(0, Math.round(n) || 0);
+    if (total) n = Math.min(n, total);
+    const { it, created } = ensureItem(detail.id, 'watching');
+    if (!it) return;
+    if (n) it.ch = n; else delete it.ch;
+    if (it.status === 'plan' && n > 0) it.status = 'watching';
+    save();
+    drawControls();
+    if (created) toast('Added to Reading');
+    else if (total && n >= total && it.status !== 'watched') toast('All caught up', { label: 'Mark as read', run: () => { setStatus(detail.id, 'watched'); drawControls(); } });
+  };
+  box.querySelectorAll('[data-ch]').forEach(b => b.addEventListener('click', () => setCh(((state.items[detail.id] || {}).ch || 0) + Number(b.dataset.ch))));
+  const inp = $('#chin');
+  inp.addEventListener('change', () => setCh(Number(inp.value)));
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') inp.blur(); });
 }
 
 // A little floating note on the poster, like Instagram notes. Only for shows you've started.
@@ -1723,7 +1805,7 @@ function computeStats(s = state) {
   }
   out.genres = Object.entries(g).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => k);
   out.top5 = s.rank.slice(0, 5).map(id => s.items[id]).filter(Boolean);
-  out.watching = Object.values(s.items).filter(i => i.status === 'watching')
+  out.watching = Object.values(s.items).filter(i => i.status === 'watching' && !isManga(i))
     .map(it => { const seen = Object.keys(it.eps || {}).length, total = episodeTotal(it); return { it, seen, total, left: total ? Math.max(0, total - seen) : null }; })
     .sort((a, b) => (b.it.updatedAt || 0) - (a.it.updatedAt || 0));
   return out;
@@ -1812,7 +1894,7 @@ function nextEp(it) {
 
 function drawAirLine(info) {
   const box = $('#airline');
-  if (!box || !detail || info.type === 'movie') return;
+  if (!box || !detail || info.type !== 'series') return;
   const id = detail.id;
   const show = () => { const a = airOf(id); if (a && detail && detail.id === id && $('#airline')) { const x = airText(a); $('#airline').innerHTML = `${x.today ? '<b>Today</b> · ' : ''}${esc(x.today ? x.text.replace(/ today,/, ',') : x.text)}`; } };
   if (airGet(id)) return show();
@@ -1823,7 +1905,7 @@ function drawUpNext() {
   const box = $('#upnext');
   if (!box) return;
   const lastTick = it => Math.max(it.updatedAt || 0, ...Object.values(it.eps || {}).map(Number).filter(n => n > 1e12));
-  const cards = Object.values(state.items).filter(it => it.status === 'watching' && it.type !== 'movie').map(it => {
+  const cards = Object.values(state.items).filter(it => it.status === 'watching' && it.type === 'series').map(it => {
     const n = nextEp(it), a = airOf(it.id), air = a ? airText(a) : null;
     return { it, n, air, t: lastTick(it) };
   }).filter(c => !c.n.done || c.air)
@@ -1887,7 +1969,7 @@ function viewStats() {
 
     <p class="foot">Hours count episodes you tick and movies you mark Watched, using each show’s episode length.</p>`;
   // Make sure episode lengths and genres are known, then redraw once.
-  const need = Object.values(state.items).filter(it => { if (it.status === 'plan') return false; const c = alCacheGet(it.id); return !(c && (c.m === null || (c.m && c.m.v === 2))); });
+  const need = Object.values(state.items).filter(it => { if (isManga(it)) return false; if (it.status === 'plan') return false; const c = alCacheGet(it.id); return !(c && (c.m === null || (c.m && c.m.v === 2))); });
   // Look up missing shows at most once a minute. A big library can hit AniList's
   // rate limit partway; redrawing and retrying right away made covers flicker.
   if (need.length && !viewStats.loading && Date.now() - (viewStats.tried || 0) > 60000) {
@@ -1987,7 +2069,7 @@ function itemWeight(it) {
 }
 
 async function buildPicks() {
-  const items = Object.values(state.items);
+  const items = Object.values(state.items).filter(i => !isManga(i));
   const key = items.map(i => i.id + i.status + i.myRating).sort().join();
   if (key === disc.key && !disc.error) return;
   disc.loading = true; disc.error = ''; drawDiscover();
@@ -2091,7 +2173,7 @@ function notOwned(m) {
 }
 
 let pickKind = '', pickGenre = '', pickResult = null, pickSrc = '', pickNew = null, pickBusy = false;
-const planItems = () => Object.values(state.items).filter(i => i.status === 'plan');
+const planItems = () => Object.values(state.items).filter(i => i.status === 'plan' && !isManga(i));
 function randomPick() {
   let pool = planItems();
   if (pickKind) pool = pool.filter(i => i.type === pickKind);
@@ -2352,19 +2434,19 @@ async function fetchFriend(code) {
   if (f.truncated && f.raw_url) text = await (await fetch(f.raw_url)).text();
   const p = JSON.parse(text);
   if (!p || p.app !== 'anilog-profile') throw new ApiError('That code isn’t an AniLog profile.', 'notfound');
-  const clean = list => (Array.isArray(list) ? list : []).filter(c => c && /^(tt|al)\d+$/.test(c.id)).slice(0, 12)
+  const clean = list => (Array.isArray(list) ? list : []).filter(c => c && /^(tt|al|mg)\d+$/.test(c.id)).slice(0, 12)
     .map(c => ({ id: c.id, title: String(c.title || ''), year: String(c.year || ''), poster: cleanPoster(c.poster), myRating: Number.isInteger(c.myRating) ? c.myRating : null }));
-  const activity = (Array.isArray(p.activity) ? p.activity : []).filter(c => c && /^(tt|al)\d+$/.test(c.id) && STATUS_LABEL[c.status]).slice(0, 15)
+  const activity = (Array.isArray(p.activity) ? p.activity : []).filter(c => c && /^(tt|al|mg)\d+$/.test(c.id) && STATUS_LABEL[c.status]).slice(0, 15)
     .map(c => ({ ...clean([c])[0], status: c.status, at: Number(c.at) || 0 }));
-  const recs = (Array.isArray(p.recs) ? p.recs : []).filter(r => r && /^(tt|al)\d+$/.test(r.id) && typeof r.to === 'string').slice(-30)
+  const recs = (Array.isArray(p.recs) ? p.recs : []).filter(r => r && /^(tt|al|mg)\d+$/.test(r.id) && typeof r.to === 'string').slice(-30)
     .map(r => ({ to: r.to, id: r.id, title: String(r.title || ''), year: String(r.year || ''), poster: cleanPoster(r.poster), at: Number(r.at) || 0 }));
   const ps = p.stats && typeof p.stats === 'object' ? p.stats : null;
   const stats = ps ? { week: Number(ps.week) || 0, month: Number(ps.month) || 0, year: Number(ps.year) || 0, streak: Number(ps.streak) || 0,
     genres: (Array.isArray(ps.genres) ? ps.genres : []).filter(g => typeof g === 'string').slice(0, 3) } : null;
   const LS = { w: 'watched', a: 'watching', p: 'plan' };
-  const lib = (Array.isArray(p.lib) ? p.lib : []).filter(e => Array.isArray(e) && /^(tt|al)\d+$/.test(e[0]) && LS[e[1]]).slice(0, 5000)
+  const lib = (Array.isArray(p.lib) ? p.lib : []).filter(e => Array.isArray(e) && /^(tt|al|mg)\d+$/.test(e[0]) && LS[e[1]]).slice(0, 5000)
     .map(e => ({ id: e[0], status: LS[e[1]], rating: Number.isInteger(e[2]) && e[2] >= 1 && e[2] <= 10 ? e[2] : null, title: String(e[3] || ''), note: String(e[4] || '').slice(0, NOTE_MAX), poster: cleanPoster(e[5]) }));
-  const hearts = (Array.isArray(p.hearts) ? p.hearts : []).filter(h => Array.isArray(h) && typeof h[0] === 'string' && /^(tt|al)\d+$/.test(h[1]) && typeof h[2] === 'string').slice(0, 300)
+  const hearts = (Array.isArray(p.hearts) ? p.hearts : []).filter(h => Array.isArray(h) && typeof h[0] === 'string' && /^(tt|al|mg)\d+$/.test(h[1]) && typeof h[2] === 'string').slice(0, 300)
     .map(h => [h[0], h[1], h[2]]);
   return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching), activity, recs, stats, lib, hearts,
     watchedCount: Number(p.watchedCount) || 0, updatedAt: Number(p.updatedAt) || 0 };
@@ -2632,10 +2714,94 @@ function drawAniDetails(id, x) {
   if (rel) {
     if (!x.related.length) { rel.hidden = true; return; }
     rel.hidden = false;
-    rel.innerHTML = `<h2 class="sec">Related</h2><div class="mini relrow">${x.related.map(r => `<a class="mtile" href="#/library" data-q="${esc(r.name)}" data-al="${r.id}" data-en="${esc(r.en)}" data-ro="${esc(r.ro)}" data-movie="${r.format === 'MOVIE' ? 1 : ''}">
+    const chain = x.related.some(r => WO_EDGES.includes(r.rt));
+    const startId = detail.id.startsWith('al') ? Number(detail.id.slice(2)) : x.alId;
+    rel.innerHTML = `<div class="sechead"><h2 class="sec">Related</h2>${chain && startId ? '<button type="button" class="link" id="watchorder">Watch order</button>' : ''}</div><div class="mini relrow">${x.related.map(r => `<a class="mtile" href="#/library" data-q="${esc(r.name)}" data-al="${r.id}" data-en="${esc(r.en)}" data-ro="${esc(r.ro)}" data-movie="${r.format === 'MOVIE' ? 1 : ''}">
       <div class="tposter">${posterHTML(r.cover, 'fill', r.name)}</div><div class="tname">${esc(r.name)}</div><div class="tsub">${esc(r.label)}</div></a>`).join('')}</div>`;
     rel.querySelectorAll('[data-q]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); openAniList(a); }));
+    const wo = $('#watchorder');
+    if (wo) wo.addEventListener('click', () => openWatchOrder(startId));
   }
+}
+
+/* ---------------- Watch order ----------------
+   Everything connected by sequel/prequel/side story/alternate links on AniList,
+   in release order. Specials and music videos are left out. */
+
+const WO_EDGES = ['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'ALTERNATIVE'];
+async function loadFranchise(alId) {
+  const ck = CACHE_PREFIX + 'wo.' + alId;
+  try { const c = JSON.parse(localStorage.getItem(ck)); if (c && Date.now() - c.t < AL_TTL) return c.list; } catch {}
+  const F = 'id format startDate { year month day } title { english romaji } coverImage { large } relations { edges { relationType node { id type format } } }';
+  const seen = new Map();
+  let todo = [alId];
+  for (let round = 0; round < 6 && todo.length && seen.size < 40; round++) {
+    const data = await al(`query($ids: [Int]) { Page(perPage: 50) { media(id_in: $ids, type: ANIME) { ${F} } } }`, { ids: todo.slice(0, 50) });
+    const next = new Set();
+    for (const m of data.Page.media) {
+      seen.set(m.id, m);
+      for (const e of (m.relations && m.relations.edges) || []) {
+        const n = e.node;
+        if (n && n.type === 'ANIME' && WO_EDGES.includes(e.relationType) && !seen.has(n.id) && n.format !== 'MUSIC') next.add(n.id);
+      }
+    }
+    todo = [...next].filter(id => !seen.has(id));
+  }
+  const d = m => { const x = m.startDate || {}; return (x.year || 9999) * 10000 + (x.month || 13) * 100 + (x.day || 32); };
+  const list = [...seen.values()].filter(m => m.format !== 'SPECIAL' && m.format !== 'MUSIC').sort((a, b) => d(a) - d(b))
+    .map(m => ({ id: m.id, format: m.format, year: (m.startDate && m.startDate.year) || '', en: (m.title && m.title.english) || '', ro: (m.title && m.title.romaji) || '', cover: (m.coverImage && m.coverImage.large) || '' }));
+  try { localStorage.setItem(ck, JSON.stringify({ t: Date.now(), list })); } catch {}
+  return list;
+}
+
+// Your status for one entry: the AniList page itself, the IMDb show it opens, the same name,
+// or the IMDb series it's a season of (one IMDb show covers every season).
+function woStatus(e) {
+  const al = state.items['al' + e.id];
+  if (al) return al.status;
+  let tt = null;
+  try { tt = localStorage.getItem(CACHE_PREFIX + 'almap2.' + e.id); } catch {}
+  if (tt && state.items[tt]) return state.items[tt].status;
+  const names = [normTitle(e.en), normTitle(e.ro)].filter(Boolean);
+  const items = Object.values(state.items).filter(i => !isManga(i));
+  const same = items.find(i => names.includes(normTitle(i.title)));
+  if (same) return same.status;
+  if (e.format !== 'MOVIE') {
+    const keys = [seriesKey(e.en), seriesKey(e.ro)].filter(k => k.length >= 4);
+    const series = items.find(i => i.id.startsWith('tt') && i.type === 'series' && keys.includes(seriesKey(i.title)));
+    if (series && series.status === 'watched') return 'watched';
+  }
+  return null;
+}
+
+async function openWatchOrder(alId) {
+  const sheet = document.createElement('div');
+  sheet.className = 'sheetwrap';
+  sheet.innerHTML = `<div class="sheet" role="dialog" aria-label="Watch order"><div class="grab"></div>
+    <div class="lbl">Watch order</div><div class="sub" id="wosub" style="margin:2px 0 12px">Release order</div>
+    <div class="wslist" id="wolist"><div class="loading">Loading…</div></div></div>`;
+  document.body.appendChild(sheet);
+  requestAnimationFrame(() => sheet.classList.add('in'));
+  const close = () => { sheet.classList.remove('in'); setTimeout(() => sheet.remove(), 220); };
+  sheet.addEventListener('click', e => { if (e.target === sheet) close(); });
+  const box = sheet.querySelector('#wolist');
+  let list;
+  try { list = await loadFranchise(alId); }
+  catch (err) { box.innerHTML = `<p class="sub bad">${esc(err.message)}</p>`; return; }
+  const FMT = { TV: 'TV', TV_SHORT: 'TV', MOVIE: 'Movie', OVA: 'OVA', ONA: 'ONA' };
+  const sts = list.map(woStatus);
+  const done = sts.filter(x => x === 'watched').length;
+  sheet.querySelector('#wosub').textContent = `Release order · ${done} of ${list.length} watched`;
+  box.innerHTML = list.map((e, i) => {
+    const name = e.en || e.ro, st = sts[i];
+    return `<a class="wsrow worow${e.id === alId ? ' cur' : ''}" href="#/library" data-al="${e.id}" data-en="${esc(e.en)}" data-ro="${esc(e.ro)}" data-movie="${e.format === 'MOVIE' ? 1 : ''}" data-year="${e.year}">
+      <span class="wonum">${i + 1}</span>${posterHTML(e.cover, '', name)}
+      <span><span class="upttl">${esc(name)}</span><span class="sub">${esc([e.year, FMT[e.format] || ''].filter(Boolean).join(' · '))}</span></span>
+      <span class="wost ${st || ''}">${st === 'watched' ? CHECK : st === 'watching' ? 'Watching' : ''}</span></a>`;
+  }).join('');
+  box.querySelectorAll('[data-al]').forEach(a => a.addEventListener('click', ev => { ev.preventDefault(); close(); openAniList(a); }));
+  const cur = box.querySelector('.cur');
+  if (cur) cur.scrollIntoView({ block: 'center' });
 }
 
 async function loadAniDetails(id, info) {
@@ -2643,7 +2809,8 @@ async function loadAniDetails(id, info) {
   const ck = CACHE_PREFIX + 'aldetail.' + id;
   try {
     const c = JSON.parse(localStorage.getItem(ck));
-    if (c && Date.now() - c.t < AL_TTL) { aniMem.set(id, c.x); return drawAniDetails(id, c.x); }
+    // Entries saved before watch order existed lack alId: fetch those again.
+    if (c && Date.now() - c.t < AL_TTL && (!c.x || c.x.alId)) { aniMem.set(id, c.x); return drawAniDetails(id, c.x); }
   } catch {}
   const title = info && info.title;
   if (!title) return;
@@ -2661,6 +2828,7 @@ async function loadAniDetails(id, info) {
     if (m) {
       const seen = new Set();
       x = {
+        alId: m.id,
         native: (m.title && m.title.native) || '',
         studio: (m.studios && m.studios.nodes[0] && m.studios.nodes[0].name) || '',
         episodes: m.episodes || 0, status: m.status || '', start: m.startDate, end: m.endDate,
@@ -2677,7 +2845,7 @@ async function loadAniDetails(id, info) {
           .map(e => {
             const n = e.node, name = (n.title && (n.title.english || n.title.romaji)) || '';
             const label = REL_LABEL[e.relationType] + (n.format === 'MOVIE' ? ' · Movie' : n.seasonYear ? ' · ' + n.seasonYear : '');
-            return { id: n.id, name, en: (n.title && n.title.english) || '', ro: (n.title && n.title.romaji) || '', format: n.format, cover: (n.coverImage && n.coverImage.large) || '', label };
+            return { id: n.id, rt: e.relationType, name, en: (n.title && n.title.english) || '', ro: (n.title && n.title.romaji) || '', format: n.format, cover: (n.coverImage && n.coverImage.large) || '', label };
           }),
       };
     }
