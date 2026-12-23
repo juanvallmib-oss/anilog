@@ -483,3 +483,10 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 .mini.pad { margin: 0; }
 .chipstatic { flex: none; border: 1px solid var(--line); background: var(--card); border-radius: 99px; padding: 6px 14px; font-size: 14px; font-weight: 600; }
 .fstats { margin-top: 2px; }
+
+/* friends who have this show */
+.fseen { display: flex; flex-direction: column; gap: 10px; }
+.fseenrow { display: flex; align-items: center; gap: 10px; }
+.fseenrow .name { flex: 1; font-weight: 600; }
+.fstatus { color: var(--muted); font-size: 14px; }
+.avatar.sm { width: 32px; height: 32px; font-size: 12px; }

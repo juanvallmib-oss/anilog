@@ -1020,6 +1020,7 @@ function drawDetail() {
     <div id="trailer"></div>
     ${detail.error ? `<div class="notice err">${esc(detail.error)}${detail.d || state.items[detail.id] ? ' Showing saved info.' : ''}</div>` : ''}
     <section class="card" id="controls"></section>
+    <section class="card" id="friendseen" hidden></section>
     <section class="card" id="recbox"></section>
     ${ok(info.plot) ? `<section class="card plot"><p>${esc(info.plot)}</p></section>` : ''}
     <section class="card" id="where" hidden></section>
@@ -1065,8 +1066,38 @@ function drawControls() {
   const rm = $('#remove');
   if (rm) confirmTap(rm, 'Tap again to remove', () => { removeItem(id); drawControls(); drawEpisodes(); });
   drawRecommend();
+  drawFriendsSeen();
 }
 
+// Which friends have this show: matched by id, or by title when one of you has the AniList version.
+function friendProfile(code) {
+  const d = friendData.get(code);
+  if (d && d.p) return d.p;
+  try { return JSON.parse(localStorage.getItem(CACHE_PREFIX + 'friend.' + code)); } catch { return null; }
+}
+function drawFriendsSeen() {
+  const box = $('#friendseen');
+  if (!box || !detail) return;
+  if (!state.friends.length) { box.hidden = true; return; }
+  const id = detail.id, name = normTitle(detailInfo().title);
+  const rows = [];
+  let missingLib = 0;
+  for (const f of state.friends) {
+    loadFriend(f.code);
+    const p = friendProfile(f.code);
+    if (!p || !Array.isArray(p.lib)) { missingLib++; continue; }
+    const hit = p.lib.find(e => e.id === id) || (name && p.lib.find(e => normTitle(e.title) === name));
+    if (hit) rows.push({ f, p, hit });
+  }
+  const order = { watched: 0, watching: 1, plan: 2 };
+  rows.sort((a, b) => order[a.hit.status] - order[b.hit.status] || (b.hit.rating || 0) - (a.hit.rating || 0));
+  box.hidden = false;
+  box.innerHTML = `<h3>Friends</h3>${rows.length ? `<div class="fseen">${rows.map(({ f, p, hit }) => `
+      <div class="fseenrow"><div class="avatar sm" style="--h:${hue(f.code)}">${initials(p.name || f.name) || '?'}</div>
+        <div class="name">${esc(p.name || f.name || 'Friend')}</div>
+        <div class="fstatus">${STATUS_LABEL[hit.status]}${hit.rating ? ` <span class="you">★ ${hit.rating}</span>` : ''}</div></div>`).join('')}</div>`
+    : `<p class="sub">${missingLib === state.friends.length ? 'Your friends’ lists show up here once they open the updated app.' : 'None of your friends have this one yet.'}</p>`}`;
+}
 function drawRecommend() {
   const box = $('#recbox');
   if (!box) return;
@@ -1864,7 +1895,9 @@ function profileOf(s) {
   const recs = (s.sent || []).slice(-30);
   const st = computeStats(s);
   const stats = { week: Math.round(st.week), month: Math.round(st.month), year: Math.round(st.year), streak: st.streak, genres: st.genres };
-  return { app: 'anilog-profile', version: 1, name: s.name || syncCfg.login || 'AniLog user', top5, watching, activity, recs, stats,
+  const SC = { watched: 'w', watching: 'a', plan: 'p' };
+  const lib = Object.values(s.items).map(it => [it.id, SC[it.status] || 'p', it.myRating == null ? 0 : it.myRating, it.title.slice(0, 80)]);
+  return { app: 'anilog-profile', version: 1, name: s.name || syncCfg.login || 'AniLog user', top5, watching, activity, recs, stats, lib,
     watchedCount: Object.values(s.items).filter(i => i.status === 'watched').length };
 }
 
@@ -1924,7 +1957,10 @@ async function fetchFriend(code) {
   const ps = p.stats && typeof p.stats === 'object' ? p.stats : null;
   const stats = ps ? { week: Number(ps.week) || 0, month: Number(ps.month) || 0, year: Number(ps.year) || 0, streak: Number(ps.streak) || 0,
     genres: (Array.isArray(ps.genres) ? ps.genres : []).filter(g => typeof g === 'string').slice(0, 3) } : null;
-  return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching), activity, recs, stats,
+  const LS = { w: 'watched', a: 'watching', p: 'plan' };
+  const lib = (Array.isArray(p.lib) ? p.lib : []).filter(e => Array.isArray(e) && /^(tt|al)\d+$/.test(e[0]) && LS[e[1]]).slice(0, 5000)
+    .map(e => ({ id: e[0], status: LS[e[1]], rating: Number.isInteger(e[2]) && e[2] >= 1 && e[2] <= 10 ? e[2] : null, title: String(e[3] || '') }));
+  return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching), activity, recs, stats, lib,
     watchedCount: Number(p.watchedCount) || 0, updatedAt: Number(p.updatedAt) || 0 };
 }
 
@@ -1945,6 +1981,7 @@ async function loadFriend(code, force = false) {
     friendData.set(code, { p: (cur && cur.p) || old, t: Date.now(), err: err.message });
   }
   drawFriends();
+  if (parseRoute().name === 'title') drawFriendsSeen();
 }
 
 function codeFrom(text) {
