@@ -72,9 +72,35 @@ function posterHTML(src, cls = '', title = '') {
   const ph = `<span class="ph" style="--h:${h}">${initials(title)}</span>`;
   return `<div class="poster ${cls}">${ph}${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>`;
 }
+// Which friends left a note on a show: built from the friend profiles saved on this device.
+let noteIdx = null;
+function friendNoteIndex() {
+  if (noteIdx) return noteIdx;
+  const byId = new Map(), byTitle = new Map();
+  const add = (m, k, who) => { if (!k) return; const l = m.get(k) || []; if (!l.some(w => w.code === who.code)) l.push(who); m.set(k, l); };
+  for (const f of state.friends) {
+    const p = friendProfile(f.code);
+    if (!p || !Array.isArray(p.lib)) continue;
+    const who = { code: f.code, name: p.name || f.name || 'Friend' };
+    for (const e of p.lib) if (e.note) { add(byId, e.id, who); add(byTitle, normTitle(e.title), who); }
+  }
+  return (noteIdx = { byId, byTitle });
+}
+function noteBadge(id, ...titles) {
+  if (!state.friends.length) return '';
+  const idx = friendNoteIndex();
+  const seen = new Map();
+  for (const w of (id && idx.byId.get(id)) || []) seen.set(w.code, w);
+  for (const t of titles) for (const w of idx.byTitle.get(normTitle(t)) || []) seen.set(w.code, w);
+  const who = [...seen.values()];
+  if (!who.length) return '';
+  const label = who.length === 1 ? initials(who[0].name) || '1' : String(who.length);
+  return `<span class="nbadge" title="${esc(who.map(w => w.name).join(', '))} left a note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v10H9l-5 4z"/></svg>${esc(label)}</span>`;
+}
 function tileHTML(href, { poster, title, sub, tl = '', tr = '' }) {
+  const m = /#\/title\/((?:tt|al)\d+)$/.exec(href);
   return `<a class="tile" href="${href}">
-    <div class="tposter">${posterHTML(poster, 'fill', title)}${tl ? `<span class="tl">${tl}</span>` : ''}${tr ? `<span class="tr">${tr}</span>` : ''}</div>
+    <div class="tposter">${posterHTML(poster, 'fill', title)}${tl ? `<span class="tl">${tl}</span>` : ''}${tr ? `<span class="tr">${tr}</span>` : ''}${noteBadge(m && m[1], title)}</div>
     <div class="tname">${esc(title)}</div>
     ${sub ? `<div class="tsub">${esc(sub)}</div>` : ''}
   </a>`;
@@ -516,6 +542,7 @@ function viewLibrary() {
   if (libGenre && !genres.includes(libGenre)) libGenre = '';
 
   view.innerHTML = `${searchBarHTML()}<div id="libbody"></div>`;
+  for (const f of state.friends) loadFriend(f.code);
   const body = $('#libbody');
   mountSearch();
   if (!items.length) {
@@ -1743,7 +1770,7 @@ function alTile(m, sub, opts = {}) {
   const hide = opts.hide !== false;
   const sc = m.averageScore ? m.averageScore / 10 : null;
   return `<a class="tile" href="#/library" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}" data-year="${m.seasonYear || ''}">
-    <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></span>` : ''}${hide ? `<button type="button" class="hidebtn" data-hide="${m.id}" data-title="${esc(alName(m))}" aria-label="Not interested">&times;</button>` : ''}${opts.tr ? `<span class="tr">${opts.tr}</span>` : ''}</div>
+    <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></span>` : ''}${hide ? `<button type="button" class="hidebtn" data-hide="${m.id}" data-title="${esc(alName(m))}" aria-label="Not interested">&times;</button>` : ''}${opts.tr ? `<span class="tr">${opts.tr}</span>` : ''}${noteBadge(null, m.title && m.title.english, m.title && m.title.romaji)}</div>
     <div class="tname">${esc(alName(m))}</div>
     <div class="tsub">${esc(sub)}</div>
   </a>`;
@@ -2034,6 +2061,7 @@ async function fetchFriend(code) {
 async function loadFriend(code, force = false) {
   const cur = friendData.get(code);
   if (cur && cur.loading) return;
+  const beforeLib = JSON.stringify((friendProfile(code) || {}).lib || null);
   if (cur && cur.p && !force && Date.now() - cur.t < 5 * 60 * 1000) return;
   friendData.set(code, { ...(cur || {}), loading: true });
   try {
@@ -2047,7 +2075,11 @@ async function loadFriend(code, force = false) {
     try { old = JSON.parse(localStorage.getItem(CACHE_PREFIX + 'friend.' + code)); } catch {}
     friendData.set(code, { p: (cur && cur.p) || old, t: Date.now(), err: err.message });
   }
+  noteIdx = null;
   drawFriends();
+  const rt = parseRoute().name;
+  const typing = document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
+  if (rt === 'library' && !typing && JSON.stringify((friendProfile(code) || {}).lib || null) !== beforeLib) render();
   if (parseRoute().name === 'title') drawFriendsSeen();
   if (parseRoute().name === 'friend' && parseRoute().code === code) drawFriendPage(code);
 }
