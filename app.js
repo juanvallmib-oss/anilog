@@ -11,7 +11,6 @@ const STATUSES = [
 ];
 const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Watched' };
 const TABS = { library: 'Library', rank: 'Ranking', search: 'Search', settings: 'Settings' };
-const TABS_JP = { library: 'ライブラリ', rank: 'ランキング', search: '検索', settings: '設定' };
 
 const view = document.getElementById('view');
 const titleEl = document.getElementById('title');
@@ -38,8 +37,25 @@ function rClass(n) {
   return 'r4';
 }
 function pill(n) { return `<span class="pill ${rClass(n)}">${fmt(n)}</span>`; }
-function posterHTML(src, cls = '') {
-  return `<div class="poster ${cls}">${src ? `<img src="${esc(src)}" alt="" loading="lazy">` : ''}</div>`;
+function hue(str) {
+  let h = 0;
+  for (const c of String(str)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+function initials(t) {
+  return esc(String(t || '').split(/\s+/).filter(w => /^[\p{L}\p{N}]/u.test(w)).slice(0, 2).map(w => [...w][0]).join('').toUpperCase());
+}
+function posterHTML(src, cls = '', title = '') {
+  const h = hue(title);
+  const ph = `<span class="ph" style="--h:${h}">${initials(title)}</span>`;
+  return `<div class="poster ${cls}">${ph}${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>`;
+}
+function tileHTML(href, { poster, title, sub, tl = '', tr = '' }) {
+  return `<a class="tile" href="${href}">
+    <div class="tposter">${posterHTML(poster, 'fill', title)}${tl ? `<span class="tl">${tl}</span>` : ''}${tr ? `<span class="tr">${tr}</span>` : ''}</div>
+    <div class="tname">${esc(title)}</div>
+    ${sub ? `<div class="tsub">${esc(sub)}</div>` : ''}
+  </a>`;
 }
 function cleanPoster(p) { return typeof p === 'string' && /^https?:\/\//.test(p) ? p : ''; }
 function avg(eps) {
@@ -365,7 +381,6 @@ function render() {
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === activeTab));
   backBtn.hidden = r.name !== 'title';
   titleEl.textContent = r.name === 'title' ? '' : TABS[r.name];
-  titleEl.dataset.jp = r.name === 'title' ? '' : TABS_JP[r.name];
 
   if (r.name === 'title') { viewTitle(r.id, token); window.scrollTo(0, 0); return; }
   ({ library: viewLibrary, rank: viewRank, search: viewSearch, settings: viewSettings })[r.name]();
@@ -379,7 +394,7 @@ backBtn.addEventListener('click', () => {
 window.addEventListener('hashchange', render);
 
 function keyNeeded() {
-  return `<div class="empty"><span class="kanji" aria-hidden="true">空</span><p>To search and see IMDb ratings, add your free OMDb API key.</p><a class="btn" href="#/settings">Open Settings</a></div>`;
+  return `<div class="empty"><p>To search and see IMDb ratings, add your free OMDb API key.</p><a class="btn" href="#/settings">Open Settings</a></div>`;
 }
 
 /* ---------------- library ---------------- */
@@ -405,7 +420,7 @@ function sortItems(list, how) {
 
 function itemRow(i, extra = '') {
   return `<a class="row" href="#/title/${i.id}">
-    ${posterHTML(i.poster)}
+    ${posterHTML(i.poster, '', i.title)}
     <div class="meta">
       <div class="name">${esc(i.title)}</div>
       <div class="sub">${esc([i.year, STATUS_LABEL[i.status]].filter(Boolean).join(' · '))}</div>
@@ -425,11 +440,16 @@ function viewLibrary() {
 
   let body;
   if (!items.length) {
-    body = `<div class="empty"><span class="kanji" aria-hidden="true">空</span><p>Your library is empty. Search for an anime to add it.</p><a class="btn" href="#/search">Search</a></div>`;
+    body = `<div class="empty"><p>Your library is empty. Search for an anime to add it.</p><a class="btn" href="#/search">Search</a></div>`;
   } else if (!list.length) {
-    body = `<div class="empty"><span class="kanji" aria-hidden="true">空</span><p>Nothing in this list yet.</p></div>`;
+    body = `<div class="empty"><p>Nothing in this list yet.</p></div>`;
   } else {
-    body = `<div class="list">${list.map(i => itemRow(i)).join('')}</div>`;
+    body = `<div class="grid">${list.map(i => tileHTML(`#/title/${i.id}`, {
+      poster: i.poster, title: i.title,
+      sub: libFilter === 'all' ? STATUS_LABEL[i.status] : i.year,
+      tl: num(i.imdbRating) != null ? `<span class="pill ${rClass(num(i.imdbRating))}">${fmt(num(i.imdbRating))}</span>` : '',
+      tr: i.myRating != null ? `<span class="you">★ ${i.myRating}</span>` : '',
+    })).join('')}</div>`;
   }
 
   view.innerHTML = `
@@ -453,7 +473,7 @@ const GRIP = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 12h
 function viewRank() {
   const ids = state.rank;
   if (!ids.length) {
-    view.innerHTML = `<div class="empty"><span class="kanji" aria-hidden="true">空</span><p>Mark titles as <strong>Watched</strong> and they’ll show up here so you can rank them.</p><a class="btn" href="#/library">Go to Library</a></div>`;
+    view.innerHTML = `<div class="empty"><p>Mark titles as <strong>Watched</strong> and they’ll show up here so you can rank them.</p><a class="btn" href="#/library">Go to Library</a></div>`;
     return;
   }
   view.innerHTML = `
@@ -462,7 +482,7 @@ function viewRank() {
       const i = state.items[id];
       return `<div class="row rrow" data-id="${id}">
         <span class="rnum">${n + 1}</span>
-        ${posterHTML(i.poster)}
+        ${posterHTML(i.poster, '', i.title)}
         <a class="meta" href="#/title/${id}">
           <div class="name">${esc(i.title)}</div>
           <div class="scores"><span class="lbl">IMDb</span>${pill(num(i.imdbRating))}<span class="lbl">You</span><span class="mine">${i.myRating ?? '–'}</span></div>
@@ -637,14 +657,13 @@ function renderResults() {
   let html = '';
   if (s.error) html += `<div class="notice err">${esc(s.error)}</div>`;
   if (s.results.length) {
-    html += `<div class="list">${s.results.map(r => {
+    html += `<div class="grid">${s.results.map(r => {
       const lib = state.items[r.imdbID];
-      const poster = cleanPoster(r.Poster);
-      return `<a class="row" href="#/title/${r.imdbID}">
-        ${posterHTML(poster)}
-        <div class="meta"><div class="name">${esc(r.Title)}</div><div class="sub">${esc([r.Year, r.Type === 'movie' ? 'Movie' : 'Series'].filter(Boolean).join(' · '))}</div></div>
-        ${lib ? `<span class="badge">${STATUS_LABEL[lib.status]}</span>` : ''}<span class="chev">›</span>
-      </a>`;
+      return tileHTML(`#/title/${r.imdbID}`, {
+        poster: cleanPoster(r.Poster), title: r.Title,
+        sub: [r.Year, r.Type === 'movie' ? 'Movie' : 'Series'].filter(Boolean).join(' · '),
+        tr: lib ? `<span class="you">${STATUS_LABEL[lib.status]}</span>` : '',
+      });
     }).join('')}</div>`;
     if (s.page * 10 < s.total) {
       html += `<div class="more"><button type="button" class="btn ghost" id="loadmore" ${s.loading ? 'disabled' : ''}>${s.loading ? 'Loading…' : 'Load more'}</button></div>`;
@@ -652,7 +671,7 @@ function renderResults() {
   } else if (s.loading) {
     html += `<div class="loading">Searching…</div>`;
   } else if (s.q.length >= 2 && !s.error && s.page) {
-    html += `<div class="empty"><span class="kanji" aria-hidden="true">空</span><p>No results for “${esc(s.q)}”. Try the English or Japanese title.</p></div>`;
+    html += `<div class="empty"><p>No results for “${esc(s.q)}”. Try the English or Japanese title.</p></div>`;
   } else if (!s.q) {
     html += `<p class="hint">Search by title. Results come from IMDb.</p>`;
   }
@@ -770,8 +789,9 @@ function drawDetail() {
   const info = detailInfo();
   const ok = v => v && v !== 'N/A';
   view.innerHTML = `
+    ${info.poster ? `<div class="backdrop" style="background-image:url('${esc(info.poster.replace(/['"()\\\s]/g, encodeURIComponent))}')"></div>` : `<div class="backdrop" style="--h:${hue(info.title)}"></div>`}
     <section class="hero">
-      ${posterHTML(info.poster, 'big')}
+      ${posterHTML(info.poster, 'big', info.title)}
       <div class="hmeta">
         <h2>${esc(info.title)}</h2>
         <div class="sub">${esc([info.year, info.type === 'movie' ? 'Movie' : 'Series', info.runtime].filter(ok).join(' · '))}</div>
