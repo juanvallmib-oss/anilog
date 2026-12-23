@@ -502,13 +502,22 @@ function viewSearch() {
   if (!state.apiKey) { view.innerHTML = keyNeeded(); return; }
   const types = [['', 'All'], ['series', 'Series'], ['movie', 'Movies']];
   view.innerHTML = `
-    <div class="searchbar"><input id="q" type="search" placeholder="Search anime, e.g. Frieren" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" value="${esc(search.q)}"></div>
+    <div class="searchbar"><input id="q" type="search" placeholder="Search anime, e.g. Frieren" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" value="${esc(search.q)}"><button type="button" id="qclear" class="qclear" aria-label="Clear search"${search.q ? '' : ' hidden'}>&times;</button></div>
     <div class="seg" id="stype">${types.map(([k, l]) => `<button type="button" data-type="${k}" class="${k === search.type ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div id="sres"></div>`;
 
   const q = $('#q');
+  const clear = $('#qclear');
   let timer;
+  clear.addEventListener('click', () => {
+    clearTimeout(timer);
+    q.value = '';
+    clear.hidden = true;
+    runSearch('', 1);
+    q.focus();
+  });
   q.addEventListener('input', () => {
+    clear.hidden = !q.value;
     clearTimeout(timer);
     timer = setTimeout(() => runSearch(q.value, 1), 400);
   });
