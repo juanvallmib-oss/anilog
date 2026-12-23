@@ -836,7 +836,7 @@ function rememberSearch(q) {
 
 function libraryMatch(m) {
   let tt = null;
-  try { tt = localStorage.getItem(CACHE_PREFIX + 'almap.' + m.id); } catch {}
+  try { tt = localStorage.getItem(CACHE_PREFIX + 'almap2.' + m.id); } catch {}
   if (tt && state.items[tt]) return state.items[tt];
   const names = [normTitle(m.title && m.title.english), normTitle(m.title && m.title.romaji)].filter(Boolean);
   return Object.values(state.items).find(i => names.includes(normTitle(i.title))) || null;
@@ -1935,7 +1935,7 @@ function drawDiscover() {
 let opening = false;
 async function openAniList(a) {
   const alId = a.dataset.al;
-  const key = CACHE_PREFIX + 'almap.' + alId;
+  const key = CACHE_PREFIX + 'almap2.' + alId;
   let tt = null;
   try { tt = localStorage.getItem(key); } catch {}
   if (tt) { location.hash = '#/title/' + tt; return; }
@@ -2427,6 +2427,23 @@ async function importMalFile(e) {
 // Season entries ("Attack on Titan Season 3") belong to one IMDb series.
 const baseTitle = t => String(t).replace(/\s*(?:[:(]|-\s).*$/, '').replace(/\s+(?:season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|ii+|2nd|3rd|final season)\s*$/i, '').trim();
 
+// Does an IMDb title belong to the show we asked for? Compared with the full
+// AniList/MAL names, never the shortened ones: "Cyberpunk" must not stand in for
+// "Cyberpunk: Edgerunners 2". A word-boundary prefix counts ("A Silent Voice" ↔
+// "A Silent Voice: The Movie") when the shorter side has at least two words.
+const titleWords = t => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+function sameShow(found, wanted) {
+  const a = titleWords(found);
+  if (!a) return false;
+  return wanted.some(w => {
+    const b = titleWords(w);
+    if (!b) return false;
+    if (a === b || a.replace(/ /g, '') === b.replace(/ /g, '')) return true;
+    const [s, l] = a.length < b.length ? [a, b] : [b, a];
+    return s.includes(' ') && l.startsWith(s + ' ');
+  });
+}
+
 async function findOnImdb(entry) {
   const tries = [];
   for (const t of entry.titles) { tries.push(t); const b = baseTitle(t); if (b && b !== t) tries.push(b); }
@@ -2436,14 +2453,14 @@ async function findOnImdb(entry) {
   for (const t of [...new Set(tries)]) {
     try {
       const d = await omdb({ t, type: entry.movie ? 'movie' : 'series' });
-      if (d && d.imdbID && yearOk(d.Year)) return d;
+      if (d && d.imdbID && yearOk(d.Year) && sameShow(d.Title, entry.titles)) return d;
     } catch (err) { if (fatal(err)) throw err; }
   }
   // Exact title failed: search, and take a result from the right year.
   for (const t of [...new Set(tries)].slice(0, 3)) {
     try {
       const r = await omdb({ s: t });
-      const hits = (r.Search || []).filter(x => /^tt\d+$/.test(x.imdbID) && (x.Type === 'series' || x.Type === 'movie') && yearOk(x.Year));
+      const hits = (r.Search || []).filter(x => /^tt\d+$/.test(x.imdbID) && (x.Type === 'series' || x.Type === 'movie') && yearOk(x.Year) && sameShow(x.Title, entry.titles));
       const hit = hits.find(x => x.Type === (entry.movie ? 'movie' : 'series')) || hits[0];
       if (hit) return { imdbID: hit.imdbID };
     } catch (err) { if (fatal(err)) throw err; }
