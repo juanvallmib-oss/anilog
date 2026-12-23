@@ -1008,7 +1008,7 @@ function drawDetail() {
   view.innerHTML = `
     ${info.poster ? `<div class="backdrop" style="background-image:url('${esc(info.poster.replace(/['"()\\\s]/g, encodeURIComponent))}')"></div>` : `<div class="backdrop" style="--h:${hue(info.title)}"></div>`}
     <section class="hero">
-      <div class="posterwrap">${posterHTML(info.poster, 'big', info.title)}<div id="notebubble"></div></div>
+      <div class="posterwrap">${posterHTML(info.poster, 'big', info.title)}<div id="notebubble"></div><div id="friendnotes"></div></div>
       <div class="hmeta">
         <h2>${esc(info.title)}</h2>
         <div class="native" id="native"></div>
@@ -1120,6 +1120,7 @@ function drawFriendsSeen() {
     const hit = p.lib.find(e => e.id === id) || (name && p.lib.find(e => normTitle(e.title) === name));
     if (hit) rows.push({ f, p, hit });
   }
+  drawFriendNotes(rows.filter(r => r.hit.note));
   const order = { watched: 0, watching: 1, plan: 2 };
   rows.sort((a, b) => order[a.hit.status] - order[b.hit.status] || (b.hit.rating || 0) - (a.hit.rating || 0));
   box.hidden = false;
@@ -1128,6 +1129,21 @@ function drawFriendsSeen() {
         <div class="name">${esc(p.name || f.name || 'Friend')}${hit.note ? `<span class="fnote">${esc(hit.note)}</span>` : ''}</div>
         <div class="fstatus">${STATUS_LABEL[hit.status]}${hit.rating ? ` <span class="you">★ ${hit.rating}</span>` : ''}</div></div>`).join('')}</div>`
     : `<p class="sub">${missingLib === state.friends.length ? 'Your friends’ lists show up here once they open the updated app.' : 'None of your friends have this one yet.'}</p>`}`;
+}
+// Friends' notes drift around the poster. Tap one to see who wrote it.
+function drawFriendNotes(list) {
+  const box = $('#friendnotes');
+  if (!box) return;
+  const shown = list.slice(0, 3);
+  box.innerHTML = shown.map(({ f, p, hit }, i) => `
+    <button type="button" class="fnbubble slot${i}" data-who="${esc(p.name || f.name || 'Friend')}" data-note="${esc(hit.note)}">
+      <span class="avatar xs" style="--h:${(hue(f.code) + i * 137) % 360}">${initials(p.name || f.name) || '?'}</span><span class="fntext">${esc(hit.note)}</span>
+    </button>`).join('');
+  box.querySelectorAll('.fnbubble').forEach(b => b.addEventListener('click', () => {
+    const open = b.classList.toggle('open');
+    box.querySelectorAll('.fnbubble').forEach(o => { if (o !== b) o.classList.remove('open'); });
+    b.querySelector('.fntext').textContent = open ? `${b.dataset.who}: ${b.dataset.note}` : b.dataset.note;
+  }));
 }
 function drawRecommend() {
   const box = $('#recbox');
