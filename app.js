@@ -555,6 +555,7 @@ function viewLibrary() {
   }
   body.innerHTML = `
     ${statsStrip()}
+    <div id="upnext"></div>
     <div class="seg">${filters.map(([k, l]) => `<button type="button" data-filter="${k}" class="${k === libFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
     <div class="toolbar"><span class="sub" id="libcount"></span>
       <span class="selects">
@@ -576,6 +577,9 @@ function viewLibrary() {
     })).join('')}</div>` : `<div class="empty"><p>${libGenre ? 'Nothing matches.' : 'Nothing in this list yet.'}</p></div>`;
   };
   drawGrid();
+  drawUpNext();
+  const airing = items.filter(i => i.status === 'watching' && i.type !== 'movie');
+  if (airing.length) loadAiring(airing).then(() => { if (parseRoute().name === 'library') drawUpNext(); });
 
   body.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {
     libFilter = b.dataset.filter;
@@ -1060,6 +1064,7 @@ function drawDetail() {
         <div class="native" id="native"></div>
         <div class="sub">${esc([info.year, info.type === 'movie' ? 'Movie' : 'Series', info.runtime].filter(ok).join(' · '))}</div>
         <div class="sub" id="facts"></div>
+        <div class="sub airline" id="airline"></div>
         ${ok(info.genre) ? `<div class="sub">${esc(info.genre)}</div>` : ''}
         ${detail.d && detail.d.anilist ? `<div class="imdbbox">${pill(detail.d.alScore)}<div><div class="lbl">AniList score</div><div class="sub">Not on IMDb</div></div></div>` : `<div class="imdbbox">${pill(info.imdb)}<div><div class="lbl">IMDb rating</div>${ok(info.votes) ? `<div class="sub">${esc(info.votes)} votes</div>` : `<div class="sub">${info.imdb == null ? 'Not rated yet' : ''}</div>`}</div></div>`}
         <div class="hacts"><span id="trailerbtn"></span><span id="sendbtn"></span></div>
@@ -1076,6 +1081,7 @@ function drawDetail() {
     <p class="foot">${detail.id.startsWith('al') ? `<a href="https://anilist.co/anime/${detail.id.slice(2)}" target="_blank" rel="noopener">View on AniList</a>` : `<a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a>`}</p>`;
 
   loadAniDetails(detail.id, info);
+  drawAirLine(info);
   const pt = $('#plottext'), pm = $('#plotmore');
   if (pt && pt.scrollHeight > pt.clientHeight + 4) {
     pm.hidden = false;
@@ -1622,6 +1628,125 @@ function computeStats(s = state) {
     .map(it => { const seen = Object.keys(it.eps || {}).length, total = episodeTotal(it); return { it, seen, total, left: total ? Math.max(0, total - seen) : null }; })
     .sort((a, b) => (b.it.updatedAt || 0) - (a.it.updatedAt || 0));
   return out;
+}
+
+/* ---------------- Up next + airing ----------------
+   One row at the top of the Library: the next episode of each show you're watching,
+   with a tick to mark it watched. Air times come from AniList (newest airing season). */
+
+const AIR_TTL = 6 * 60 * 60 * 1000;
+function airGet(id) {
+  try {
+    const c = JSON.parse(localStorage.getItem(CACHE_PREFIX + 'air.' + id));
+    // Stale after 6 hours, or as soon as the episode we know about has aired.
+    if (c && Date.now() - c.t < AIR_TTL && (!c.a || c.a.at * 1000 > Date.now())) return c;
+  } catch {}
+  return null;
+}
+const airOf = id => { const c = airGet(id); return c ? c.a : null; };
+
+let airLoading = false;
+async function loadAiring(items) {
+  const todo = items.filter(it => !airGet(it.id)).slice(0, 24);
+  if (!todo.length || airLoading) return;
+  airLoading = true;
+  try {
+    for (let i = 0; i < todo.length; i += 8) {
+      const chunk = todo.slice(i, i + 8);
+      const vars = {}, defs = [], parts = [];
+      chunk.forEach((it, k) => {
+        vars['s' + k] = it.title; defs.push(`$s${k}: String`);
+        parts.push(`a${k}: Page(perPage: 6) { media(search: $s${k}, type: ANIME, format_in: [TV, TV_SHORT, ONA], status_in: [RELEASING, NOT_YET_RELEASED]) { id title { english romaji } nextAiringEpisode { episode airingAt } } }`);
+      });
+      let data;
+      try { data = await al(`query(${defs.join(', ')}) { ${parts.join(' ')} }`, vars); } catch { break; }
+      chunk.forEach((it, k) => {
+        const want = seriesKey(it.title), alId = it.id.startsWith('al') ? Number(it.id.slice(2)) : 0;
+        const list = ((data['a' + k] && data['a' + k].media) || []).filter(m => m.nextAiringEpisode);
+        const m = list.find(m => m.id === alId) || list.find(m => want.length >= 3 && seriesKeys(m).concat(normTitle(alName(m))).includes(want))
+          || list.find(m => normTitle(alName(m)) === normTitle(it.title))
+          || (want.length >= 5 ? list.find(m => [m.title.english, m.title.romaji].some(t => normTitle(t).includes(want))) : null);
+        const a = m ? { ep: m.nextAiringEpisode.episode, at: m.nextAiringEpisode.airingAt } : null;
+        try { localStorage.setItem(CACHE_PREFIX + 'air.' + it.id, JSON.stringify({ t: Date.now(), a })); } catch {}
+      });
+    }
+  } finally { airLoading = false; }
+}
+
+// "Ep 8 today, 9:30 PM" / "Ep 8 tomorrow" / "Ep 8 in 3d 4h"
+function airText(a) {
+  const at = new Date(a.at * 1000), now = new Date();
+  const day = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((day(at) - day(now)) / 864e5);
+  const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (days <= 0) return { today: true, text: `Ep ${a.ep} today, ${time}` };
+  if (days === 1) return { today: false, text: `Ep ${a.ep} tomorrow, ${time}` };
+  const h = Math.max(0, Math.round((at - now) / 36e5));
+  return { today: false, text: `Ep ${a.ep} in ${Math.floor(h / 24)}d ${h % 24}h` };
+}
+
+// The episode after the last one you ticked; done when you've caught up with what's out.
+function nextEp(it) {
+  const e = cacheRead(it.id), s = (e && e.s) || {};
+  const total = e && e.d ? seasonCount(e.d) : 0;
+  let best = null;
+  for (const k of Object.keys(it.eps || {})) {
+    const [a, b] = k.split('x').map(Number);
+    if (!best || a > best[0] || (a === best[0] && b > best[1])) best = [a, b];
+  }
+  let sn = best ? best[0] : 1, ep = best ? best[1] + 1 : 1;
+  const out = () => {
+    const list = s[sn];
+    if (!Array.isArray(list) || !list.length) return false;
+    const x = list.find(y => y.e === ep);
+    if (!x) return true;
+    const rel = Date.parse(x.d);
+    return Number.isFinite(rel) && rel > Date.now();
+  };
+  if (out()) {
+    const nxt = s[sn + 1];
+    if (sn < total && Array.isArray(nxt) && nxt.length) { sn++; ep = nxt[0].e; if (out()) return { sn, ep, done: true }; }
+    else return { sn, ep, done: true };
+  }
+  return { sn, ep, multi: total > 1 || sn > 1 };
+}
+
+function drawAirLine(info) {
+  const box = $('#airline');
+  if (!box || !detail || info.type === 'movie') return;
+  const id = detail.id;
+  const show = () => { const a = airOf(id); if (a && detail && detail.id === id && $('#airline')) { const x = airText(a); $('#airline').innerHTML = `${x.today ? '<b>Today</b> · ' : ''}${esc(x.today ? x.text.replace(/ today,/, ',') : x.text)}`; } };
+  if (airGet(id)) return show();
+  loadAiring([{ id, title: info.title }]).then(show);
+}
+
+function drawUpNext() {
+  const box = $('#upnext');
+  if (!box) return;
+  const lastTick = it => Math.max(it.updatedAt || 0, ...Object.values(it.eps || {}).map(Number).filter(n => n > 1e12));
+  const cards = Object.values(state.items).filter(it => it.status === 'watching' && it.type !== 'movie').map(it => {
+    const n = nextEp(it), a = airOf(it.id), air = a ? airText(a) : null;
+    return { it, n, air, t: lastTick(it) };
+  }).filter(c => !c.n.done || c.air)
+    .sort((x, y) => (y.air && y.air.today ? 1 : 0) - (x.air && x.air.today ? 1 : 0) || y.t - x.t).slice(0, 10);
+  if (!cards.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="upnext">${cards.map(({ it, n, air }) => `
+    <div class="upcard${air && air.today ? ' today' : ''}">
+      <a href="#/title/${it.id}" class="upmain">${posterHTML(it.poster, '', it.title)}
+        <span class="uptext"><span class="upttl">${esc(it.title)}</span>
+          <span class="upep">${n.done ? 'Caught up' : `${n.multi ? `S${n.sn} · ` : ''}Ep ${n.ep}`}</span>
+          ${air ? `<span class="upair">${air.today ? '<b>Today</b> · ' : ''}${esc(air.today ? air.text.replace(/ today,/, ',') : air.text)}</span>` : ''}</span></a>
+      ${n.done ? '' : `<button type="button" class="uptick" data-tick="${it.id}" data-k="${n.sn}x${n.ep}" aria-label="Mark episode ${n.ep} watched">${CHECK}</button>`}
+    </div>`).join('')}</div>`;
+  box.querySelectorAll('[data-tick]').forEach(b => b.addEventListener('click', () => {
+    const it = state.items[b.dataset.tick], k = b.dataset.k;
+    if (!it) return;
+    it.eps[k] = Date.now();
+    save();
+    b.classList.add('ok');
+    setTimeout(drawUpNext, 350);
+    toast(`Ep ${k.split('x')[1]} watched`, { label: 'Undo', run: () => { delete it.eps[k]; save(); drawUpNext(); } });
+  }));
 }
 
 function statsStrip() {
