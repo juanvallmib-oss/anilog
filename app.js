@@ -553,6 +553,17 @@ function viewRank() {
 }
 
 function enableDrag(list) {
+  // iPhone Safari can turn a drag into a page scroll and cancel it halfway.
+  // Blocking the touch's default action on the handle keeps the drag ours.
+  let touchDragging = false;
+  list.addEventListener('touchstart', e => {
+    if (e.target.closest('.handle')) { touchDragging = true; if (e.cancelable) e.preventDefault(); }
+  }, { passive: false });
+  list.addEventListener('touchmove', e => { if (touchDragging && e.cancelable) e.preventDefault(); }, { passive: false });
+  const touchDone = () => { touchDragging = false; };
+  list.addEventListener('touchend', touchDone);
+  list.addEventListener('touchcancel', touchDone);
+
   list.addEventListener('pointerdown', e => {
     const handle = e.target.closest('.handle');
     if (!handle || (e.pointerType === 'mouse' && e.button !== 0)) return;
@@ -599,11 +610,15 @@ function enableDrag(list) {
     raf = requestAnimationFrame(autoscroll);
 
     const move = ev => { lastY = ev.clientY; update(); };
+    let done = false;
     const finish = commit => {
+      if (done) return;
+      done = true;
       cancelAnimationFrame(raf);
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', up);
       handle.removeEventListener('pointercancel', cancel);
+      handle.removeEventListener('lostpointercapture', cancel);
       document.body.classList.remove('dragging-active');
       if (commit && to !== from) {
         const ids = rows.map(r => r.dataset.id);
@@ -617,10 +632,12 @@ function enableDrag(list) {
       window.scrollTo(0, y);
     };
     const up = () => finish(true);
-    const cancel = () => finish(false);
+    // If the browser interrupts the drag, keep the show where it was let go instead of snapping back.
+    const cancel = () => finish(true);
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);
     handle.addEventListener('pointercancel', cancel);
+    handle.addEventListener('lostpointercapture', cancel);
   });
 }
 
