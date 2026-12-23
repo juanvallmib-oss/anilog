@@ -403,3 +403,6 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
   border-radius: 50%; animation: spin 0.8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+.pickseg { margin: 4px 0 12px; }
+.pickseg button { flex: 1; }

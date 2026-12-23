@@ -1351,26 +1351,64 @@ function notOwned(m) {
   return !o.ids.has(m.id) && !o.names.has(normTitle(m.title.english)) && !o.names.has(normTitle(m.title.romaji)) && !seriesKeys(m).some(k => o.series.has(k));
 }
 
-let pickKind = '', pickGenre = '', pickResult = null;
+let pickKind = '', pickGenre = '', pickResult = null, pickSrc = '', pickNew = null, pickBusy = false;
+const planItems = () => Object.values(state.items).filter(i => i.status === 'plan');
 function randomPick() {
-  let pool = Object.values(state.items).filter(i => i.status === 'plan');
+  let pool = planItems();
   if (pickKind) pool = pool.filter(i => i.type === pickKind);
   if (pickGenre) pool = pool.filter(i => genresOf(i.id).includes(pickGenre));
   if (pool.length > 1 && pickResult) pool = pool.filter(i => i.id !== pickResult);
   pickResult = pool.length ? pool[Math.floor(Math.random() * pool.length)].id : '';
 }
+
+// "Something new": your personal picks first, then popular AniList shows.
+async function randomNew() {
+  const fits = m => (!pickKind || (pickKind === 'movie') === (m.format === 'MOVIE'))
+    && (!pickGenre || (m.genres || []).includes(pickGenre)) && notOwned(m) && (!pickNew || m.id !== pickNew.id);
+  let pool = disc.picks.map(p => p.m).filter(fits).slice(0, 30);
+  if (pool.length < 3) {
+    pickBusy = true; drawDiscover();
+    try {
+      const fmt = pickKind === 'movie' ? '[MOVIE]' : pickKind === 'series' ? '[TV, TV_SHORT, ONA]' : '[TV, TV_SHORT, ONA, MOVIE]';
+      const page = 1 + Math.floor(Math.random() * 6);
+      const data = await al(`query($g: String, $p: Int) { Page(page: $p, perPage: 50) { media(type: ANIME, isAdult: false, sort: [POPULARITY_DESC], format_in: ${fmt}${pickGenre ? ', genre: $g' : ''}) { ${AL_FIELDS} } } }`, { g: pickGenre || null, p: page });
+      pool = pool.concat(data.Page.media.filter(fits));
+    } catch (err) { toast(err.message); }
+    pickBusy = false;
+  }
+  pickNew = pool.length ? pool[Math.floor(Math.random() * pool.length)] : false;
+  drawDiscover();
+}
+
 function pickHTML() {
-  const plan = Object.values(state.items).filter(i => i.status === 'plan');
-  if (!plan.length) return `<section class="card"><h3>What should I watch?</h3><p class="sub">Add shows to <strong>Plan to watch</strong> and I’ll pick one for you.</p></section>`;
-  const genres = [...new Set(plan.flatMap(i => genresOf(i.id)))].sort();
-  const it = pickResult ? state.items[pickResult] : null;
+  const plan = planItems();
+  const src = pickSrc || (plan.length ? 'list' : 'new');
+  const genres = src === 'list' ? [...new Set(plan.flatMap(i => genresOf(i.id)))].sort() : AL_GENRES;
+  if (pickGenre && !genres.includes(pickGenre)) pickGenre = '';
+  let result = '';
+  if (src === 'list') {
+    const it = pickResult ? state.items[pickResult] : null;
+    if (!plan.length) result = '<p class="sub">Your Plan to watch list is empty. Add shows to it, or try <strong>Something new</strong>.</p>';
+    else if (pickResult === '') result = '<p class="sub">Nothing in Plan to watch matches that.</p>';
+    else if (it) result = `<a class="pickres" href="#/title/${it.id}">${posterHTML(it.poster, 'big', it.title)}<div><div class="name">${esc(it.title)}</div><div class="sub">${esc([it.year, it.type === 'movie' ? 'Movie' : 'Series'].filter(Boolean).join(' · '))}</div>${num(it.imdbRating) != null ? `<div style="margin-top:8px">${pill(num(it.imdbRating))}</div>` : ''}</div></a>`;
+  } else if (pickBusy) result = '<p class="sub">Finding something…</p>';
+  else if (pickNew === false) result = '<p class="sub">Couldn’t find anything new that matches. Try another genre.</p>';
+  else if (pickNew) {
+    const m = pickNew, sc = m.averageScore ? m.averageScore / 10 : null;
+    result = `<a class="pickres" href="#/search" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}">
+      ${posterHTML(m.coverImage && m.coverImage.large, 'big', alName(m))}<div><div class="name">${esc(alName(m))}</div>
+      <div class="sub">${esc([m.seasonYear, m.format === 'MOVIE' ? 'Movie' : 'Series'].filter(Boolean).join(' · '))}</div>
+      <div class="sub">${esc((m.genres || []).slice(0, 3).join(' · '))}</div>
+      ${sc ? `<div style="margin-top:8px"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></div>` : ''}</div></a>`;
+  }
+  const shown = src === 'list' ? !!(pickResult && state.items[pickResult]) : !!pickNew;
   return `<section class="card pick">
     <h3>What should I watch?</h3>
+    <div class="seg pickseg">${[['list', 'My list'], ['new', 'Something new']].map(([k, l]) => `<button type="button" data-src="${k}" class="${src === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div class="chips flush" id="pickkind">${[['', 'Anything'], ['series', 'Series'], ['movie', 'Movie']].map(([k, l]) => `<button type="button" data-kind="${k}" class="${pickKind === k ? 'on' : ''}">${l}</button>`).join('')}
       ${genres.length ? `<select id="pickgenre" class="chipselect" aria-label="Genre"><option value="">Any genre</option>${genres.map(g => `<option ${g === pickGenre ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}</div>
-    ${pickResult === '' ? '<p class="sub">Nothing in Plan to watch matches that.</p>' : ''}
-    ${it ? `<a class="pickres" href="#/title/${it.id}">${posterHTML(it.poster, 'big', it.title)}<div><div class="name">${esc(it.title)}</div><div class="sub">${esc([it.year, it.type === 'movie' ? 'Movie' : 'Series'].filter(Boolean).join(' · '))}</div>${num(it.imdbRating) != null ? `<div style="margin-top:8px">${pill(num(it.imdbRating))}</div>` : ''}</div></a>` : ''}
-    <div class="btnrow"><button type="button" class="btn" id="dopick">${it ? 'Pick again' : 'Pick for me'}</button></div>
+    ${result}
+    <div class="btnrow"><button type="button" class="btn" id="dopick" ${pickBusy ? 'disabled' : ''}>${shown ? 'Pick again' : 'Pick for me'}</button></div>
   </section>`;
 }
 
@@ -1436,11 +1474,13 @@ function drawDiscover() {
     <p class="foot">Recommendations from <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>.</p>`;
 
   view.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => { disc.pick = b.dataset.g; drawDiscover(); }));
-  view.querySelectorAll('[data-kind]').forEach(b => b.addEventListener('click', () => { pickKind = b.dataset.kind; pickResult = null; drawDiscover(); }));
+  const pickSrcNow = () => pickSrc || (planItems().length ? 'list' : 'new');
+  view.querySelectorAll('[data-src]').forEach(b => b.addEventListener('click', () => { pickSrc = b.dataset.src; drawDiscover(); }));
+  view.querySelectorAll('[data-kind]').forEach(b => b.addEventListener('click', () => { pickKind = b.dataset.kind; pickResult = null; pickNew = null; drawDiscover(); }));
   const pg = $('#pickgenre');
-  if (pg) pg.addEventListener('change', () => { pickGenre = pg.value; pickResult = null; drawDiscover(); });
+  if (pg) pg.addEventListener('change', () => { pickGenre = pg.value; pickResult = null; pickNew = null; drawDiscover(); });
   const dp = $('#dopick');
-  if (dp) dp.addEventListener('click', () => { randomPick(); drawDiscover(); });
+  if (dp) dp.addEventListener('click', () => { if (pickSrcNow() === 'list') { randomPick(); drawDiscover(); } else randomNew(); });
   view.querySelectorAll('[data-season]').forEach(b => b.addEventListener('click', () => loadSeason(Number(b.dataset.season))));
   view.querySelectorAll('[data-b]').forEach(b => b.addEventListener('click', () => loadBrowse(b.dataset.b)));
   view.querySelectorAll('[data-q]').forEach(a => a.addEventListener('click', e => {
