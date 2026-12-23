@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en" data-sw="../sw.js">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="AniLog">
+<meta name="theme-color" content="#0c0c10">
+<title>AniLog</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<script>try{var t=JSON.parse(localStorage.getItem("anilog.theme"))||{};var b={black:"#000000",dark:"#0c0c10",dim:"#1c1d24"};if(b[t.tone]){document.documentElement.dataset.tone=t.tone;}}catch(e){}</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header id="topbar">
+  <button id="back" class="back" type="button" hidden>
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>Back
+  </button>
+  <h1 id="title">Library</h1>
+</header>
+
+<main id="view"></main>
+
+<nav id="tabs">
+  <a href="#/library" data-tab="library">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="16" rx="1.5"/><rect x="14" y="4" width="6" height="16" rx="1.5"/></svg>
+    <span>Library</span>
+  </a>
+  <a href="#/rank" data-tab="rank">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V13h4v7M10 20V6h4v14M16 20v-10h4v10"/></svg>
+    <span>Ranking</span>
+  </a>
+  <a href="#/discover" data-tab="discover">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg>
+    <span>For You</span>
+  </a>
+  <a href="#/friends" data-tab="friends">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.6c2.7.2 4.5 1.9 5 4.9"/></svg>
+    <span>Friends</span>
+  </a>
+  <a href="#/search" data-tab="search">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+    <span>Search</span>
+  </a>
+  <a href="#/settings" data-tab="settings">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+    <span>Settings</span>
+  </a>
+</nav>
+
+<div id="toast" role="status" hidden></div>
+
+<script src="../app.js"></script>
+</body>
+</html>
