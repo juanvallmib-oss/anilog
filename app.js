@@ -69,12 +69,20 @@ function fmtDate(s) {
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 let toastTimer;
-function toast(msg) {
+function toast(msg, action) {
   const t = document.getElementById('toast');
   t.textContent = msg;
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'toastbtn';
+    b.textContent = action.label;
+    b.addEventListener('click', () => { t.hidden = true; clearTimeout(toastTimer); action.run(); });
+    t.appendChild(b);
+  }
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 2200);
+  toastTimer = setTimeout(() => { t.hidden = true; }, action ? 5000 : 2200);
 }
 // Two-tap confirm on a button: first tap arms it, second tap runs fn.
 function confirmTap(btn, armedText, fn) {
@@ -771,10 +779,27 @@ function setRating(id, n) {
 }
 
 function removeItem(id) {
+  const item = state.items[id];
+  if (!item) return;
+  const copy = JSON.parse(JSON.stringify(item));
+  const rankIdx = state.rank.indexOf(id);
   delete state.items[id];
   syncRank(state);
   save();
-  toast('Removed from library');
+  toast('Removed from library', { label: 'Undo', run: () => {
+    if (state.items[id]) return;
+    copy.updatedAt = Date.now(); // newer than the deletion, so sync keeps it
+    state.items[id] = copy;
+    if (rankIdx >= 0 && copy.status === 'watched') {
+      state.rank = state.rank.filter(x => x !== id);
+      state.rank.splice(Math.min(rankIdx, state.rank.length), 0, id);
+    }
+    syncRank(state);
+    save();
+    const r = parseRoute();
+    if (r.name === 'title' && r.id === id) { drawControls(); drawEpisodes(); } else render();
+    toast('Restored');
+  } });
 }
 
 async function viewTitle(id, token) {
@@ -1313,7 +1338,7 @@ async function loadBrowse(genre) {
 
 function alTile(m, sub) {
   const sc = m.averageScore ? m.averageScore / 10 : null;
-  return `<a class="tile" href="#/search" data-q="${esc(alName(m))}">
+  return `<a class="tile" href="#/search" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}">
     <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></span>` : ''}</div>
     <div class="tname">${esc(alName(m))}</div>
     <div class="tsub">${esc(sub)}</div>
@@ -1408,7 +1433,7 @@ function drawDiscover() {
     <h2 class="sec">${disc.browse ? 'Popular in ' + esc(disc.browse) : 'Trending now'}</h2>
     <div class="chips" id="browseg"><button type="button" data-b="" class="${disc.browse ? '' : 'on'}">Trending</button>${AL_GENRES.map(x => `<button type="button" data-b="${esc(x)}" class="${disc.browse === x ? 'on' : ''}">${esc(x)}</button>`).join('')}</div>
     ${disc.browseLoading ? '<div class="loading">Loading…</div>' : disc.browseErr ? `<div class="notice err">${esc(disc.browseErr)}</div>` : `<div class="grid">${bl.map(m => alTile(m, (m.genres || []).slice(0, 2).join(' · '))).join('')}</div>`}
-    <p class="foot">Recommendations from <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>. Tap one to find it on IMDb and add it.</p>`;
+    <p class="foot">Recommendations from <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>.</p>`;
 
   view.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => { disc.pick = b.dataset.g; drawDiscover(); }));
   view.querySelectorAll('[data-kind]').forEach(b => b.addEventListener('click', () => { pickKind = b.dataset.kind; pickResult = null; drawDiscover(); }));
@@ -1420,10 +1445,40 @@ function drawDiscover() {
   view.querySelectorAll('[data-b]').forEach(b => b.addEventListener('click', () => loadBrowse(b.dataset.b)));
   view.querySelectorAll('[data-q]').forEach(a => a.addEventListener('click', e => {
     e.preventDefault();
+    openAniList(a);
+  }));
+}
+
+// Find an AniList show on IMDb and open its page; fall back to Search if that fails.
+let opening = false;
+async function openAniList(a) {
+  const alId = a.dataset.al;
+  const key = CACHE_PREFIX + 'almap.' + alId;
+  let tt = null;
+  try { tt = localStorage.getItem(key); } catch {}
+  if (tt) { location.hash = '#/title/' + tt; return; }
+  const fallback = msg => {
+    if (msg) toast(msg);
     search.q = a.dataset.q; search.type = '';
     pendingQuery = a.dataset.q;
     location.hash = '#/search';
-  }));
+  };
+  if (!state.apiKey) return fallback();
+  if (opening) return;
+  opening = true;
+  a.classList.add('busy');
+  try {
+    const d = await findOnImdb({ titles: [a.dataset.en, a.dataset.ro].filter(Boolean), movie: !!a.dataset.movie });
+    if (d && d.imdbID) {
+      try { localStorage.setItem(key, d.imdbID); } catch {}
+      location.hash = '#/title/' + d.imdbID;
+    } else fallback('Couldn’t match it on IMDb, so here are search results.');
+  } catch (err) {
+    fallback(err.kind === 'network' ? 'No connection.' : 'Couldn’t match it on IMDb, so here are search results.');
+  } finally {
+    opening = false;
+    a.classList.remove('busy');
+  }
 }
 
 function viewDiscover() {
@@ -1992,6 +2047,67 @@ function bindSyncCard() {
   });
   updateSyncStatus();
 }
+
+/* ---------------- pull to refresh ---------------- */
+
+const ptr = document.createElement('div');
+ptr.id = 'ptr';
+ptr.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12M6 10l6 6 6-6"/></svg>';
+document.body.appendChild(ptr);
+const PTR_AT = 70;
+let ptrStart = null, ptrDist = 0, ptrBusy = false;
+
+async function refreshCurrent() {
+  const name = parseRoute().name;
+  const jobs = [new Promise(r => setTimeout(r, 600))];
+  if (name === 'friends') {
+    jobs.push(...state.friends.map(f => loadFriend(f.code, true)));
+    if (syncCfg.token) jobs.push(syncNow());
+  } else if (name === 'discover') {
+    alMem.clear();
+    disc.key = '';
+    disc.browseList = null; disc.browseErr = '';
+    seasonState.list = null; seasonState.err = '';
+    jobs.push(buildPicks(), loadBrowse(disc.browse), loadSeason(seasonState.which));
+  }
+  await Promise.allSettled(jobs);
+  if (name === 'friends') drawFriends();
+}
+
+function ptrShow(d) {
+  const p = Math.min(d / PTR_AT, 1);
+  ptr.style.transform = `translate(-50%, ${Math.min(d, PTR_AT + 20) - 46}px) rotate(${p >= 1 ? 180 : 0}deg)`;
+  ptr.style.opacity = String(Math.min(1, d / 30));
+}
+document.addEventListener('touchstart', e => {
+  const name = parseRoute().name;
+  if (ptrBusy || (name !== 'friends' && name !== 'discover') || window.scrollY > 0 || e.touches.length !== 1) { ptrStart = null; return; }
+  ptrStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  ptrDist = 0;
+}, { passive: true });
+document.addEventListener('touchmove', e => {
+  if (!ptrStart) return;
+  const dy = e.touches[0].clientY - ptrStart.y, dx = Math.abs(e.touches[0].clientX - ptrStart.x);
+  if (dy <= 0 || dx > dy || window.scrollY > 0) { if (ptrDist) { ptrDist = 0; ptr.style.opacity = '0'; } return; }
+  ptrDist = dy * 0.5;
+  if (e.cancelable) e.preventDefault();
+  ptr.classList.remove('spin');
+  ptrShow(ptrDist);
+}, { passive: false });
+document.addEventListener('touchend', async () => {
+  if (!ptrStart) return;
+  ptrStart = null;
+  if (ptrDist < PTR_AT) { ptr.style.opacity = '0'; ptrDist = 0; return; }
+  ptrDist = 0;
+  ptrBusy = true;
+  ptr.classList.add('spin');
+  ptr.style.transform = `translate(-50%, ${PTR_AT - 46}px)`;
+  try { await refreshCurrent(); } finally {
+    ptrBusy = false;
+    ptr.classList.remove('spin');
+    ptr.style.opacity = '0';
+  }
+});
 
 /* ---------------- boot ---------------- */
 
