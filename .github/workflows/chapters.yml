@@ -1,0 +1,28 @@
+name: Update manga chapters
+
+# Once a day: latest chapter (and weekly release day) of popular ongoing manga,
+# saved to data/chapters.json for the app to read.
+on:
+  schedule:
+    - cron: '30 17 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: chapters
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch chapters
+        run: python3 tools/chapters.py 400
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/chapters.json
+          git diff --cached --quiet || { git commit -m "Update manga chapters"; git pull --rebase; git push; }

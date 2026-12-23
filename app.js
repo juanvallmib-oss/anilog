@@ -19,7 +19,37 @@ document.documentElement.classList.toggle('min', MIN);
 const MANGA_LABEL = { plan: 'Plan to read', watching: 'Reading', watched: 'Read' };
 const isManga = it => !!it && it.type === 'manga';
 // A manga's chapter count: AniList's (finished series), else the latest chapter you set.
-const chTotalOf = it => (it && (it.chTotal || latestCh(it))) || 0;
+const chTotalOf = (it, id = it && it.id) => (it && it.chTotal) || mangaLatest(id, it);
+
+// Latest chapters of popular ongoing manga, refreshed daily by a GitHub job (data/chapters.json,
+// from MangaDex). Entry: [latest chapter, weekly release day or -1, last release date].
+let chapData = null, chapLoading = false;
+try { const c = JSON.parse(localStorage.getItem('anilog.cache.chapters')); if (c && c.m) chapData = c; } catch {}
+function loadChapData() {
+  if (chapLoading || (chapData && Date.now() - (chapData.fetched || 0) < 6 * 3600e3)) return;
+  chapLoading = true;
+  fetch(APP_BASE + 'data/chapters.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : null).then(d => {
+    if (!d || !d.m) return;
+    chapData = { ...d, fetched: Date.now() };
+    try { localStorage.setItem('anilog.cache.chapters', JSON.stringify(chapData)); } catch {}
+    const r = parseRoute(), typing = document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
+    if (typing) return;
+    if (r.name === 'title' && r.id.startsWith('mg')) drawChapters();
+    else if (r.name === 'library' && libMode === 'manga' && !search.q) viewLibrary();
+    else if (r.name === 'stats') viewStats();
+  }).catch(() => {}).finally(() => { chapLoading = false; });
+}
+function autoCh(id) {
+  const e = chapData && id && chapData.m[String(id).replace(/^mg/, '')];
+  if (!e) return 0;
+  return e[1] >= 0 ? latestCh({ chMax: e[0], chDay: e[1], chAt: chapData.t * 1000 }) : e[0];
+}
+// Your own number wins if you set it after the last automatic update; otherwise the higher one.
+function mangaLatest(id, it) {
+  const auto = autoCh(id), mine = latestCh(it);
+  if (mine && (!auto || (it.chAt || 0) > (chapData ? chapData.t * 1000 : 0))) return mine;
+  return Math.max(auto, mine);
+}
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 // The latest chapter you set, plus one for every release day that has passed since.
 function latestCh(it) {
@@ -34,6 +64,8 @@ function latestCh(it) {
 const stLabel = (it, st = it && it.status) => (isManga(it) ? MANGA_LABEL : STATUS_LABEL)[st];
 const TABS = { library: 'Library', rank: 'Ranking', discover: 'For You', friends: 'Friends', settings: 'Settings' };
 
+// Where app.js lives (the main app or a friend's page one folder down), for data/ files.
+const APP_BASE = new URL('.', (document.currentScript && document.currentScript.src) || location.href).href;
 const view = document.getElementById('view');
 const titleEl = document.getElementById('title');
 const backBtn = document.getElementById('back');
@@ -574,6 +606,7 @@ function itemRow(i, extra = '') {
 
 function viewLibrary() {
   const manga = libMode === 'manga';
+  if (manga) loadChapData();
   const everything = Object.values(state.items);
   const items = everything.filter(i => isManga(i) === manga);
   const counts = { all: items.length, watching: 0, watched: 0, plan: 0 };
@@ -1230,6 +1263,7 @@ function logChapters(it, delta) {
 }
 
 function computeMangaStats(s = state) {
+  loadChapData();
   const now = new Date();
   const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
   const weekK = isoDay(mon), monthK = isoDay(new Date(now.getFullYear(), now.getMonth(), 1)), yearK = isoDay(new Date(now.getFullYear(), 0, 1));
@@ -1280,11 +1314,13 @@ function drawChapters() {
   const box = $('#chap');
   if (!box || !detail) return;
   const it = state.items[detail.id], d = detail.d || {};
-  const own = !d.chapters, total = d.chapters || latestCh(it), ch = (it && it.ch) || 0;
-  const weekly = own && it && Number.isInteger(it.chDay) && it.chMax;
+  loadChapData();
+  const own = !d.chapters, total = d.chapters || mangaLatest(detail.id, it), ch = (it && it.ch) || 0;
+  const auto = own && autoCh(detail.id) && total === autoCh(detail.id);
+  const weekly = own && !auto && it && Number.isInteger(it.chDay) && it.chMax;
   const left = total ? Math.max(0, total - ch) : 0;
   box.innerHTML = `<div class="chaprow"><div><div class="lbl">Chapters read</div>
-      <div class="sub">${total ? `of ${total}${own ? ' <button type="button" class="link chset" id="chset">edit</button>' : ''} · ${left ? `${left} left` : 'all caught up'}${weekly ? `<br>+1 every ${WEEKDAYS[it.chDay]}` : ''}` : `Still coming out · <button type="button" class="link chset" id="chset">Set latest chapter</button>`}</div></div>
+      <div class="sub">${total ? `of ${total}${own ? ' <button type="button" class="link chset" id="chset">edit</button>' : ''} · ${left ? `${left} left` : 'all caught up'}${weekly ? `<br>+1 every ${WEEKDAYS[it.chDay]}` : auto ? '<br>Updates by itself' : ''}` : `Still coming out · <button type="button" class="link chset" id="chset">Set latest chapter</button>`}</div></div>
     <div class="stepper"><button type="button" data-ch="-1" aria-label="One chapter less">−</button><input id="chin" type="number" inputmode="numeric" min="0" value="${ch}" aria-label="Chapters read"><button type="button" data-ch="1" aria-label="One chapter more">+</button></div></div>
     ${total ? `<div class="chbar"><span style="width:${Math.min(100, ch / total * 100).toFixed(1)}%"></span></div>` : ''}`;
   const setCh = n => {
@@ -1305,7 +1341,7 @@ function drawChapters() {
   if (cs) cs.addEventListener('click', () => {
     if (box.querySelector('.chedit')) return;
     const day = it && Number.isInteger(it.chDay) ? it.chDay : -1;
-    box.querySelector('.chaprow').insertAdjacentHTML('afterend', `<div class="chedit">Latest chapter <input id="chmax" type="number" inputmode="numeric" min="1" value="${latestCh(it) || ''}" placeholder="e.g. 380">
+    box.querySelector('.chaprow').insertAdjacentHTML('afterend', `<div class="chedit">Latest chapter <input id="chmax" type="number" inputmode="numeric" min="1" value="${mangaLatest(detail.id, it) || ''}" placeholder="e.g. 380">
       <select id="chday" aria-label="New chapters come out"><option value="-1">Not weekly</option>${WEEKDAYS.map((w, i) => `<option value="${i}" ${i === day ? 'selected' : ''}>Every ${w}</option>`).join('')}</select>
       <button type="button" class="link" id="chok">Done</button></div>`);
     const mi = $('#chmax');
