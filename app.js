@@ -139,8 +139,35 @@ function loadState() {
   try { return normalizeState(JSON.parse(localStorage.getItem(STORE_KEY))); }
   catch { return normalizeState(null); }
 }
+/* Backup copy in IndexedDB. iOS can wipe localStorage on its own; if that
+   happens, boot restores the library from here. */
+function idb() {
+  return new Promise((res, rej) => {
+    if (!('indexedDB' in window)) return rej(new Error('no idb'));
+    const r = indexedDB.open('anilog', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+function backupWrite(str) {
+  idb().then(db => {
+    const tx = db.transaction('kv', 'readwrite');
+    tx.objectStore('kv').put(str, 'state');
+    tx.oncomplete = tx.onerror = () => db.close();
+  }).catch(() => {});
+}
+function backupRead() {
+  return idb().then(db => new Promise(res => {
+    const r = db.transaction('kv').objectStore('kv').get('state');
+    r.onsuccess = () => { db.close(); res(r.result || null); };
+    r.onerror = () => { db.close(); res(null); };
+  })).catch(() => null);
+}
+
 function save() {
   const str = JSON.stringify(state);
+  backupWrite(str);
   try { localStorage.setItem(STORE_KEY, str); return true; }
   catch {
     clearDiskCache();
@@ -995,6 +1022,27 @@ function onImportFile(e) {
 
 if (!location.hash) history.replaceState(null, '', '#/library');
 render();
+
+// Ask the browser not to clear our data when space runs low.
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+// Restore from the backup if the main copy was wiped; otherwise refresh the backup.
+backupRead().then(str => {
+  let local = null;
+  try { local = localStorage.getItem(STORE_KEY); } catch {}
+  if (local == null && str) {
+    let restored = null;
+    try { restored = normalizeState(JSON.parse(str)); } catch {}
+    if (restored && (Object.keys(restored.items).length || restored.apiKey)) {
+      state = restored;
+      save();
+      render();
+      toast('Library restored');
+      return;
+    }
+  }
+  if (local != null && local !== str) backupWrite(local);
+});
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
