@@ -10,7 +10,7 @@ const STATUSES = [
   { key: 'watched', label: 'Watched' },
 ];
 const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Watched' };
-const TABS = { library: 'Library', rank: 'Ranking', search: 'Search', settings: 'Settings' };
+const TABS = { library: 'Library', rank: 'Ranking', discover: 'For You', search: 'Search', settings: 'Settings' };
 
 const view = document.getElementById('view');
 const titleEl = document.getElementById('title');
@@ -383,7 +383,7 @@ function render() {
   titleEl.textContent = r.name === 'title' ? '' : TABS[r.name];
 
   if (r.name === 'title') { viewTitle(r.id, token); window.scrollTo(0, 0); return; }
-  ({ library: viewLibrary, rank: viewRank, search: viewSearch, settings: viewSettings })[r.name]();
+  ({ library: viewLibrary, rank: viewRank, discover: viewDiscover, search: viewSearch, settings: viewSettings })[r.name]();
   window.scrollTo(0, scrollPos[key] || 0);
 }
 
@@ -582,6 +582,7 @@ function enableDrag(list) {
 /* ---------------- search ---------------- */
 
 const search = { q: '', type: '', results: [], total: 0, page: 0, error: '', loading: false, seq: 0 };
+let pendingQuery = null;
 
 function viewSearch() {
   if (!state.apiKey) { view.innerHTML = keyNeeded(); return; }
@@ -616,6 +617,7 @@ function viewSearch() {
     runSearch(q.value, 1);
   }));
   renderResults();
+  if (pendingQuery) { const pq = pendingQuery; pendingQuery = null; runSearch(pq, 1); }
 }
 
 async function runSearch(raw, page) {
@@ -1075,6 +1077,215 @@ function onImportFile(e) {
   };
   reader.onerror = () => { box.innerHTML = `<p class="sub bad">Couldn’t read that file.</p>`; };
   reader.readAsText(file);
+}
+
+/* ---------------- For You (AniList) ----------------
+   Recommendations come from AniList's free public API (no key). Each library
+   title is matched on AniList by name; its genres and fan recommendations are
+   weighted by how much you liked it. */
+
+const AL_API = 'https://graphql.anilist.co';
+const AL_TTL = 7 * 24 * 60 * 60 * 1000;
+const AL_GENRES = ['Action', 'Adventure', 'Comedy', 'Drama', 'Fantasy', 'Horror', 'Mahou Shoujo', 'Mecha', 'Music', 'Mystery', 'Psychological', 'Romance', 'Sci-Fi', 'Slice of Life', 'Sports', 'Supernatural', 'Thriller'];
+const AL_FIELDS = 'id title { romaji english } genres averageScore seasonYear format coverImage { large }';
+const disc = { key: '', loading: false, error: '', picks: [], genres: [], pick: '', browse: '', browseList: null, browseErr: '', browseLoading: false, trending: null };
+const alMem = new Map();
+
+async function al(query, variables) {
+  let res;
+  try {
+    res = await fetch(AL_API, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ query, variables }) });
+  } catch { throw new ApiError('No connection to AniList.', 'network'); }
+  if (res.status === 429) throw new ApiError('AniList is busy right now. Try again in a minute.', 'limit');
+  let body = null;
+  try { body = await res.json(); } catch {}
+  if (!body || !body.data) throw new ApiError(`AniList error (HTTP ${res.status}).`, 'other');
+  return body.data;
+}
+
+function alCacheGet(id) {
+  try {
+    const e = JSON.parse(localStorage.getItem(CACHE_PREFIX + 'al.' + id));
+    if (e && Date.now() - e.t < AL_TTL) return e;
+  } catch {}
+  return null;
+}
+function alCachePut(id, m) {
+  try { localStorage.setItem(CACHE_PREFIX + 'al.' + id, JSON.stringify({ t: Date.now(), m })); } catch {}
+}
+const alName = m => (m.title && (m.title.english || m.title.romaji)) || '';
+const normTitle = t => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+// "Attack on Titan Season 3 Part 2" -> "attackontitan", so sequels count as the same series.
+const seriesKey = t => normTitle(String(t || '').split(/[:(\-–—]|\s(?:season|part|the movie|movie|\d)/i)[0]);
+function seriesKeys(m) { return [seriesKey(m.title && m.title.english), seriesKey(m.title && m.title.romaji)].filter(k => k.length >= 4); }
+
+// Find each library title on AniList (10 per request), with its recommendations.
+async function matchLibrary(items) {
+  const out = {};
+  const todo = [];
+  for (const it of items) {
+    const c = alCacheGet(it.id);
+    if (c) out[it.id] = c.m; else todo.push(it);
+  }
+  for (let i = 0; i < todo.length; i += 10) {
+    const chunk = todo.slice(i, i + 10);
+    const vars = {}, defs = [], parts = [];
+    chunk.forEach((it, k) => {
+      vars['s' + k] = it.title;
+      defs.push(`$s${k}: String`);
+      parts.push(`a${k}: Media(search: $s${k}, type: ANIME) { ${AL_FIELDS} recommendations(sort: RATING_DESC, perPage: 10) { nodes { rating mediaRecommendation { ${AL_FIELDS} isAdult } } } }`);
+    });
+    let data;
+    try { data = await al(`query(${defs.join(', ')}) { ${parts.join(' ')} }`, vars); }
+    catch (err) { if (Object.keys(out).length) break; throw err; }
+    chunk.forEach((it, k) => {
+      const m = data['a' + k] || null;
+      const slim = m && {
+        id: m.id, title: m.title, genres: m.genres || [],
+        recs: ((m.recommendations && m.recommendations.nodes) || [])
+          .filter(n => n.mediaRecommendation && !n.mediaRecommendation.isAdult)
+          .map(n => ({ rating: n.rating || 0, m: { ...n.mediaRecommendation, isAdult: undefined } })),
+      };
+      alCachePut(it.id, slim);
+      out[it.id] = slim;
+    });
+  }
+  return out;
+}
+
+function itemWeight(it) {
+  if (it.myRating != null) return it.myRating - 5.5;
+  if (it.status === 'watched') return 1.5;
+  if (it.status === 'watching') return 1.2;
+  return 0.4;
+}
+
+async function buildPicks() {
+  const items = Object.values(state.items);
+  const key = items.map(i => i.id + i.status + i.myRating).sort().join();
+  if (key === disc.key && !disc.error) return;
+  disc.loading = true; disc.error = ''; drawDiscover();
+  try {
+    const matched = await matchLibrary(items);
+    const owned = new Set(), ownedNames = new Set(items.map(i => normTitle(i.title)));
+    const ownedSeries = new Set(items.map(i => seriesKey(i.title)).filter(k => k.length >= 4));
+    Object.values(matched).forEach(m => { if (m) { owned.add(m.id); ownedNames.add(normTitle(m.title.english)); ownedNames.add(normTitle(m.title.romaji)); seriesKeys(m).forEach(k => ownedSeries.add(k)); } });
+    const g = {};
+    const picks = new Map();
+    for (const it of items) {
+      const m = matched[it.id];
+      if (!m) continue;
+      const w = itemWeight(it);
+      m.genres.forEach(x => { g[x] = (g[x] || 0) + w; });
+      if (w <= 0) continue;
+      for (const r of m.recs) {
+        const rm = r.m;
+        if (owned.has(rm.id) || ownedNames.has(normTitle(rm.title.english)) || ownedNames.has(normTitle(rm.title.romaji))) continue;
+        if (seriesKeys(rm).some(k => ownedSeries.has(k))) continue;
+        const p = picks.get(rm.id) || { m: rm, score: 0, because: null, bw: -1 };
+        p.score += w * Math.log2(2 + Math.max(0, r.rating));
+        if (w > p.bw) { p.bw = w; p.because = it.title; }
+        picks.set(rm.id, p);
+      }
+    }
+    const top = Math.max(1, ...Object.values(g));
+    for (const p of picks.values()) {
+      const fit = (p.m.genres || []).reduce((a, x) => a + Math.max(0, g[x] || 0), 0) / top;
+      p.score *= 1 + 0.15 * fit;
+      p.score += (p.m.averageScore || 60) / 100;
+    }
+    disc.genres = Object.entries(g).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k]) => k);
+    const seen = new Set();
+    disc.picks = [...picks.values()].sort((a, b) => b.score - a.score).filter(p => {
+      const ks = seriesKeys(p.m);
+      if (ks.some(k => seen.has(k))) return false;
+      ks.forEach(k => seen.add(k));
+      return true;
+    }).slice(0, 40);
+    disc.owned = { ids: owned, names: ownedNames, series: ownedSeries };
+    if (disc.pick && !disc.genres.includes(disc.pick)) disc.pick = '';
+    disc.key = key;
+  } catch (err) {
+    disc.error = err.message;
+  }
+  disc.loading = false;
+  drawDiscover();
+}
+
+async function loadBrowse(genre) {
+  disc.browse = genre; disc.browseList = null; disc.browseErr = ''; disc.browseLoading = true;
+  drawDiscover();
+  const ck = genre || '__trending';
+  try {
+    if (!alMem.has(ck)) {
+      const q = genre
+        ? `query($g: String) { Page(perPage: 30) { media(type: ANIME, genre: $g, isAdult: false, sort: [POPULARITY_DESC]) { ${AL_FIELDS} } } }`
+        : `query { Page(perPage: 30) { media(type: ANIME, isAdult: false, sort: [TRENDING_DESC]) { ${AL_FIELDS} } } }`;
+      const data = await al(q, genre ? { g: genre } : {});
+      alMem.set(ck, data.Page.media);
+    }
+    if (disc.browse === genre) disc.browseList = alMem.get(ck);
+  } catch (err) {
+    if (disc.browse === genre) disc.browseErr = err.message;
+  }
+  if (disc.browse === genre) { disc.browseLoading = false; drawDiscover(); }
+}
+
+function alTile(m, sub) {
+  const sc = m.averageScore ? m.averageScore / 10 : null;
+  return `<a class="tile" href="#/search" data-q="${esc(alName(m))}">
+    <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></span>` : ''}</div>
+    <div class="tname">${esc(alName(m))}</div>
+    <div class="tsub">${esc(sub)}</div>
+  </a>`;
+}
+
+function notOwned(m) {
+  const o = disc.owned;
+  if (!o) return !Object.values(state.items).some(i => normTitle(i.title) === normTitle(alName(m)));
+  return !o.ids.has(m.id) && !o.names.has(normTitle(m.title.english)) && !o.names.has(normTitle(m.title.romaji)) && !seriesKeys(m).some(k => o.series.has(k));
+}
+
+function drawDiscover() {
+  if (parseRoute().name !== 'discover') return;
+  const hasLib = Object.keys(state.items).length > 0;
+  let picksHTML = '';
+  if (hasLib) {
+    if (disc.loading && !disc.picks.length) picksHTML = `<div class="loading">Finding picks for you…</div>`;
+    else if (disc.error && !disc.picks.length) picksHTML = `<div class="notice err">${esc(disc.error)}</div>`;
+    else {
+      const list = disc.picks.filter(p => !disc.pick || (p.m.genres || []).includes(disc.pick)).slice(0, 18);
+      picksHTML = list.length
+        ? `<div class="grid">${list.map(p => alTile(p.m, 'Like ' + p.because)).join('')}</div>`
+        : `<p class="hint">${disc.picks.length ? 'No picks in this genre yet.' : 'Rate a few shows you’ve watched and picks will show up here.'}</p>`;
+    }
+  }
+  const bl = disc.browseList ? disc.browseList.filter(notOwned).slice(0, 24) : [];
+  view.innerHTML = `
+    ${hasLib ? `
+      <h2 class="sec">Your top genres</h2>
+      ${disc.genres.length ? `<div class="chips" id="pickg"><button type="button" data-g="" class="${disc.pick ? '' : 'on'}">All</button>${disc.genres.map(x => `<button type="button" data-g="${esc(x)}" class="${disc.pick === x ? 'on' : ''}">${esc(x)}</button>`).join('')}</div>` : `<p class="hint">${disc.loading ? 'Working it out…' : 'Rate some shows to see your top genres.'}</p>`}
+      <h2 class="sec">Picks for you</h2>
+      ${picksHTML}` : `<div class="notice">Add and rate a few shows in your library to get personal picks. Here’s what’s popular in the meantime.</div>`}
+    <h2 class="sec">${disc.browse ? 'Popular in ' + esc(disc.browse) : 'Trending now'}</h2>
+    <div class="chips" id="browseg"><button type="button" data-b="" class="${disc.browse ? '' : 'on'}">Trending</button>${AL_GENRES.map(x => `<button type="button" data-b="${esc(x)}" class="${disc.browse === x ? 'on' : ''}">${esc(x)}</button>`).join('')}</div>
+    ${disc.browseLoading ? '<div class="loading">Loading…</div>' : disc.browseErr ? `<div class="notice err">${esc(disc.browseErr)}</div>` : `<div class="grid">${bl.map(m => alTile(m, (m.genres || []).slice(0, 2).join(' · '))).join('')}</div>`}
+    <p class="foot">Recommendations from <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>. Tap one to find it on IMDb and add it.</p>`;
+
+  view.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => { disc.pick = b.dataset.g; drawDiscover(); }));
+  view.querySelectorAll('[data-b]').forEach(b => b.addEventListener('click', () => loadBrowse(b.dataset.b)));
+  view.querySelectorAll('[data-q]').forEach(a => a.addEventListener('click', e => {
+    e.preventDefault();
+    search.q = a.dataset.q; search.type = '';
+    pendingQuery = a.dataset.q;
+    location.hash = '#/search';
+  }));
+}
+
+function viewDiscover() {
+  drawDiscover();
+  buildPicks();
+  if (!disc.browseList && !disc.browseLoading && !disc.browseErr) loadBrowse(disc.browse);
 }
 
 /* ---------------- GitHub sync ----------------
