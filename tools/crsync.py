@@ -96,7 +96,9 @@ def episodes(obj, out):
 def main():
     gtoken, key = os.environ.get('ANILOG_GIST_TOKEN', '').strip(), os.environ.get('CR_KEY', '').encode()
     secret_rt = os.environ.get('CR_ETP_RT', '').strip().replace('etp_rt=', '')
-    if not gtoken or not key or not secret_rt: fail('Missing secrets (CR_ETP_RT, CR_KEY, ANILOG_GIST_TOKEN).')
+    if not gtoken or not key or not secret_rt:
+        print('Not set up yet (secrets CR_ETP_RT, CR_KEY, ANILOG_GIST_TOKEN). Skipping.')
+        return
     gid = find_gist(gtoken)
     g = gh('/gists/' + gid, gtoken)
     f = (g.get('files') or {}).get(OUT_FILE)
