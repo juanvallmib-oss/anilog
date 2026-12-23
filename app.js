@@ -2059,11 +2059,26 @@ async function loadBrowse(genre) {
 
 const notHidden = m => !(state.hidden[m.id] && state.hidden[m.id].on);
 const hiddenCount = () => Object.values(state.hidden).filter(h => h.on).length;
+// The score badge on an AniList poster: the IMDb rating when we already know which IMDb
+// show it is (so it matches the show page), otherwise AniList's own score, marked "AL".
+function scoreBadge(m) {
+  let tt = null;
+  try { tt = localStorage.getItem(CACHE_PREFIX + 'almap2.' + m.id); } catch {}
+  if (!tt) { const lib = libraryMatch(m); if (lib) tt = lib.id; }
+  if (tt && tt.startsWith('tt')) {
+    const c = cacheRead(tt), it = state.items[tt];
+    const r = num(c && c.d ? c.d.imdbRating : it ? it.imdbRating : null);
+    if (r != null) return `<span class="pill ${rClass(r)}">${fmt(r)}</span>`;
+  }
+  const sc = m.averageScore ? m.averageScore / 10 : null;
+  return sc ? `<span class="pill al ${rClass(sc)}" title="AniList score">${fmt(sc)}<small>AL</small></span>` : '';
+}
+
 function alTile(m, sub, opts = {}) {
   const hide = opts.hide !== false;
-  const sc = m.averageScore ? m.averageScore / 10 : null;
+  const sc = scoreBadge(m);
   return `<a class="tile" href="#/library" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}" data-year="${m.seasonYear || ''}">
-    <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></span>` : ''}${hide ? `<button type="button" class="hidebtn" data-hide="${m.id}" data-title="${esc(alName(m))}" aria-label="Not interested">&times;</button>` : ''}${opts.tr ? `<span class="tr">${opts.tr}</span>` : ''}${noteBadge(null, m.title && m.title.english, m.title && m.title.romaji)}</div>
+    <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl">${sc}</span>` : ''}${hide ? `<button type="button" class="hidebtn" data-hide="${m.id}" data-title="${esc(alName(m))}" aria-label="Not interested">&times;</button>` : ''}${opts.tr ? `<span class="tr">${opts.tr}</span>` : ''}${noteBadge(null, m.title && m.title.english, m.title && m.title.romaji)}</div>
     <div class="tname">${esc(alName(m))}</div>
     <div class="tsub">${esc(sub)}</div>
   </a>`;
@@ -2118,12 +2133,12 @@ function pickHTML() {
   } else if (pickBusy) result = '<p class="sub">Finding something…</p>';
   else if (pickNew === false) result = '<p class="sub">Couldn’t find anything new that matches. Try another genre.</p>';
   else if (pickNew) {
-    const m = pickNew, sc = m.averageScore ? m.averageScore / 10 : null;
+    const m = pickNew, sc = scoreBadge(m);
     result = `<a class="pickres" href="#/library" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}" data-year="${m.seasonYear || ''}">
       ${posterHTML(m.coverImage && m.coverImage.large, 'big', alName(m))}<div><div class="name">${esc(alName(m))}</div>
       <div class="sub">${esc([m.seasonYear, m.format === 'MOVIE' ? 'Movie' : 'Series'].filter(Boolean).join(' · '))}</div>
       <div class="sub">${esc((m.genres || []).slice(0, 3).join(' · '))}</div>
-      ${sc ? `<div style="margin-top:8px"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></div>` : ''}</div></a>`;
+      ${sc ? `<div style="margin-top:8px">${sc}</div>` : ''}</div></a>`;
   }
   const shown = src === 'list' ? !!(pickResult && state.items[pickResult]) : !!pickNew;
   return `<section class="card pick">
