@@ -522,7 +522,7 @@ function viewRank() {
     return;
   }
   view.innerHTML = `
-    <div class="toolbar"><span class="sub">Drag ≡ to reorder</span><button type="button" class="btn ghost small" id="sortrank">Sort by my rating</button></div>
+    <div class="toolbar"><span class="sub">Hold a show and drag to reorder</span><button type="button" class="btn ghost small" id="sortrank">Sort by my rating</button></div>
     <div class="list rank" id="ranklist">${ids.map((id, n) => {
       const i = state.items[id];
       return `<div class="row rrow" data-id="${id}">
@@ -553,40 +553,20 @@ function viewRank() {
 }
 
 function enableDrag(list) {
-  // iPhone Safari can turn a drag into a page scroll and cancel it halfway.
-  // Blocking the touch's default action on the handle keeps the drag ours.
-  let touchDragging = false;
-  list.addEventListener('touchstart', e => {
-    if (e.target.closest('.handle')) { touchDragging = true; if (e.cancelable) e.preventDefault(); }
-  }, { passive: false });
-  list.addEventListener('touchmove', e => { if (touchDragging && e.cancelable) e.preventDefault(); }, { passive: false });
-  const touchDone = () => { touchDragging = false; };
-  list.addEventListener('touchend', touchDone);
-  list.addEventListener('touchcancel', touchDone);
-
-  list.addEventListener('pointerdown', e => {
-    const handle = e.target.closest('.handle');
-    if (!handle || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    const row = handle.closest('.rrow');
-    e.preventDefault();
-
+  // Start dragging a row; returns move(y) and end() for whichever input drives it.
+  const begin = (row, clientY) => {
     const rows = [...list.children];
     const from = rows.indexOf(row);
     const h = row.getBoundingClientRect().height;
-    const startY = e.clientY + window.scrollY;
+    const startY = clientY + window.scrollY;
     const topEdge = document.getElementById('topbar').getBoundingClientRect().bottom + 60;
     const bottomEdge = () => window.innerHeight - document.getElementById('tabs').offsetHeight - 60;
-    let lastY = e.clientY;
-    let to = from;
-    let raf = 0;
-
+    let lastY = clientY, to = from, raf = 0, done = false;
     row.classList.add('dragging');
     document.body.classList.add('dragging-active');
-    try { handle.setPointerCapture(e.pointerId); } catch {}
-
     const update = () => {
       const dy = lastY + window.scrollY - startY;
-      row.style.transform = `translateY(${dy}px)`;
+      row.style.transform = `translateY(${dy}px) scale(1.02)`;
       to = Math.max(0, Math.min(rows.length - 1, from + Math.round(dy / h)));
       rows.forEach((r, i) => {
         if (r === row) return;
@@ -608,36 +588,86 @@ function enableDrag(list) {
       raf = requestAnimationFrame(autoscroll);
     };
     raf = requestAnimationFrame(autoscroll);
+    update();
+    return {
+      move(y) { lastY = y; update(); },
+      end() {
+        if (done) return;
+        done = true;
+        cancelAnimationFrame(raf);
+        document.body.classList.remove('dragging-active');
+        if (to !== from) {
+          const ids = rows.map(r => r.dataset.id);
+          const [moved] = ids.splice(from, 1);
+          ids.splice(to, 0, moved);
+          state.rank = ids;
+          save();
+        }
+        const y = window.scrollY;
+        viewRank();
+        window.scrollTo(0, y);
+      },
+    };
+  };
 
-    const move = ev => { lastY = ev.clientY; update(); };
-    let done = false;
-    const finish = commit => {
-      if (done) return;
-      done = true;
-      cancelAnimationFrame(raf);
+  // A tap right after a drag would open the show; swallow it.
+  let quietUntil = 0;
+  list.addEventListener('click', e => { if (Date.now() < quietUntil) { e.preventDefault(); e.stopPropagation(); } }, true);
+  list.addEventListener('contextmenu', e => e.preventDefault());
+
+  // Touch: the ≡ handle drags at once; anywhere else on a row, press and hold first.
+  let drag = null, hold = 0, holdAt = null;
+  const HOLD_MS = 300;
+  const stopHold = () => { clearTimeout(hold); hold = 0; holdAt = null; };
+  list.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1 || drag) return;
+    const t = e.touches[0];
+    const row = e.target.closest('.rrow');
+    if (!row) return;
+    if (e.target.closest('.handle')) {
+      if (e.cancelable) e.preventDefault();
+      drag = begin(row, t.clientY);
+      return;
+    }
+    holdAt = { x: t.clientX, y: t.clientY, row };
+    hold = setTimeout(() => {
+      hold = 0;
+      if (!holdAt) return;
+      drag = begin(holdAt.row, holdAt.y);
+      if (navigator.vibrate) navigator.vibrate(10);
+    }, HOLD_MS);
+  }, { passive: false });
+  list.addEventListener('touchmove', e => {
+    const t = e.touches[0];
+    if (drag) { if (e.cancelable) e.preventDefault(); drag.move(t.clientY); return; }
+    // Finger moved before the hold finished: it's a scroll, not a drag.
+    if (holdAt && Math.hypot(t.clientX - holdAt.x, t.clientY - holdAt.y) > 10) stopHold();
+  }, { passive: false });
+  const touchEnd = () => {
+    stopHold();
+    if (drag) { drag.end(); drag = null; quietUntil = Date.now() + 400; }
+  };
+  list.addEventListener('touchend', touchEnd);
+  list.addEventListener('touchcancel', touchEnd);
+
+  // Mouse and pen: drag by the handle.
+  list.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch') return;
+    const handle = e.target.closest('.handle');
+    if (!handle || e.button !== 0) return;
+    e.preventDefault();
+    const d = begin(handle.closest('.rrow'), e.clientY);
+    try { handle.setPointerCapture(e.pointerId); } catch {}
+    const move = ev => d.move(ev.clientY);
+    const up = () => {
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', up);
-      handle.removeEventListener('pointercancel', cancel);
-      handle.removeEventListener('lostpointercapture', cancel);
-      document.body.classList.remove('dragging-active');
-      if (commit && to !== from) {
-        const ids = rows.map(r => r.dataset.id);
-        const [moved] = ids.splice(from, 1);
-        ids.splice(to, 0, moved);
-        state.rank = ids;
-        save();
-      }
-      const y = window.scrollY;
-      viewRank();
-      window.scrollTo(0, y);
+      handle.removeEventListener('pointercancel', up);
+      d.end();
     };
-    const up = () => finish(true);
-    // If the browser interrupts the drag, keep the show where it was let go instead of snapping back.
-    const cancel = () => finish(true);
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', up);
-    handle.addEventListener('pointercancel', cancel);
-    handle.addEventListener('lostpointercapture', cancel);
+    handle.addEventListener('pointercancel', up);
   });
 }
 

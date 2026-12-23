@@ -418,3 +418,8 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 .wlink img { width: 20px; height: 20px; border-radius: 5px; background: var(--c); padding: 3px; }
 .wdot { width: 10px; height: 10px; border-radius: 50%; background: var(--c); margin-left: 4px; }
 .wlang { color: var(--muted); font-size: 12px; font-weight: 500; }
+
+/* ranking rows: no iOS link preview or long-press menu while reordering */
+.rrow, .rrow * { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.rrow a, .rrow img { -webkit-user-drag: none; }
+.rrow.dragging { transform-origin: center; }
