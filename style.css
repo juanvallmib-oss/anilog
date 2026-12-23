@@ -329,3 +329,25 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
   padding: 10px 18px; border-radius: 99px; font-size: 14px; font-weight: 600;
   max-width: calc(100% - 32px); box-shadow: 0 10px 30px rgba(0,0,0,0.5);
 }
+
+/* ---------- friends ---------- */
+.friend { padding-bottom: 8px; }
+.fhead { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.avatar {
+  width: 42px; height: 42px; flex: none; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  font-weight: 800; font-size: 15px; color: #fff;
+  background: linear-gradient(150deg, hsl(var(--h) 60% 50%), hsl(calc(var(--h) + 50) 60% 30%));
+}
+.lbl.fl { margin: 14px 0 8px; }
+.mini { display: flex; gap: 10px; overflow-x: auto; margin: 0 -16px; padding: 0 16px 8px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.mini::-webkit-scrollbar { display: none; }
+.mtile { flex: none; width: 84px; text-decoration: none; color: inherit; }
+.mtile .tposter { box-shadow: 0 6px 16px rgba(0,0,0,0.4); border-radius: 10px; }
+.mtile .tname { font-size: 12px; margin-top: 6px; }
+.mtile .you { font-size: 10px; padding: 1px 5px; }
+.rk {
+  position: absolute; left: 0; bottom: 0; z-index: 2; min-width: 26px; height: 26px; padding: 0 6px;
+  display: flex; align-items: center; justify-content: center; border-top-right-radius: 10px;
+  background: var(--accent); color: var(--accent-text); font-weight: 800; font-size: 14px;
+}
+#tabs a { font-size: 10px; }

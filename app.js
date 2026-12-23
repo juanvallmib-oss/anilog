@@ -10,7 +10,7 @@ const STATUSES = [
   { key: 'watched', label: 'Watched' },
 ];
 const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Watched' };
-const TABS = { library: 'Library', rank: 'Ranking', discover: 'For You', search: 'Search', settings: 'Settings' };
+const TABS = { library: 'Library', rank: 'Ranking', discover: 'For You', friends: 'Friends', search: 'Search', settings: 'Settings' };
 
 const view = document.getElementById('view');
 const titleEl = document.getElementById('title');
@@ -96,7 +96,14 @@ document.addEventListener('error', e => {
 /* ---------------- state ---------------- */
 
 function normalizeState(s) {
-  const out = { apiKey: '', items: {}, rank: [], deleted: {}, rankAt: 0 };
+  const out = { apiKey: '', items: {}, rank: [], deleted: {}, rankAt: 0, name: '', friends: [] };
+  if (typeof s === 'object' && s && typeof s.name === 'string') out.name = s.name.trim().slice(0, 40);
+  if (s && Array.isArray(s.friends)) {
+    const seen = new Set();
+    for (const f of s.friends) {
+      if (f && /^[0-9a-f]{20,40}$/i.test(f.code) && !seen.has(f.code)) { seen.add(f.code); out.friends.push({ code: f.code, name: String(f.name || '').slice(0, 40) }); }
+    }
+  }
   if (!s || typeof s !== 'object') return out;
   if (typeof s.apiKey === 'string') out.apiKey = s.apiKey.trim();
   if (s.items && typeof s.items === 'object') {
@@ -361,6 +368,7 @@ const scrollPos = {};
 function parseRoute() {
   const [name, arg] = location.hash.replace(/^#\/?/, '').split('/');
   if (name === 'title' && /^tt\d+$/.test(arg || '')) return { name: 'title', id: arg };
+  if (name === 'friends' && arg === 'add') return { name: 'friends', add: location.hash.split('/')[3] || '' };
   if (TABS[name]) return { name };
   return { name: 'library' };
 }
@@ -383,7 +391,7 @@ function render() {
   titleEl.textContent = r.name === 'title' ? '' : TABS[r.name];
 
   if (r.name === 'title') { viewTitle(r.id, token); window.scrollTo(0, 0); return; }
-  ({ library: viewLibrary, rank: viewRank, discover: viewDiscover, search: viewSearch, settings: viewSettings })[r.name]();
+  ({ library: viewLibrary, rank: viewRank, discover: viewDiscover, friends: viewFriends, search: viewSearch, settings: viewSettings })[r.name](r);
   window.scrollTo(0, scrollPos[key] || 0);
 }
 
@@ -1290,6 +1298,199 @@ function viewDiscover() {
   if (!disc.browseList && !disc.browseLoading && !disc.browseErr) loadBrowse(disc.browse);
 }
 
+/* ---------------- Friends ----------------
+   Your profile (name, top 5, watching now) lives in its own secret gist; its id
+   is your friend code. Friends' profiles are read from GitHub by that code. */
+
+const PROFILE_FILE = 'anilog-profile.json';
+const friendData = new Map(); // code -> { p, t, err }
+
+function profileOf(s) {
+  const card = it => ({ id: it.id, title: it.title, year: it.year, poster: it.poster, myRating: it.myRating });
+  const top5 = s.rank.slice(0, 5).map(id => s.items[id]).filter(Boolean).map(card);
+  const watching = Object.values(s.items).filter(i => i.status === 'watching')
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 12).map(card);
+  return { app: 'anilog-profile', version: 1, name: s.name || syncCfg.login || 'AniLog user', top5, watching,
+    watchedCount: Object.values(s.items).filter(i => i.status === 'watched').length };
+}
+
+async function pushProfile() {
+  const body = JSON.stringify(profileOf(state), null, 1);
+  if (body === syncCfg.profileBody && syncCfg.profileId) return;
+  const content = JSON.stringify({ ...JSON.parse(body), updatedAt: Date.now() }, null, 1);
+  if (!syncCfg.profileId) {
+    for (let page = 1; page <= 10 && !syncCfg.profileId; page++) {
+      const list = await gh(`/gists?per_page=100&page=${page}`);
+      const hit = list.find(g => g.files && g.files[PROFILE_FILE]);
+      if (hit) syncCfg.profileId = hit.id;
+      if (list.length < 100) break;
+    }
+  }
+  if (syncCfg.profileId) {
+    try {
+      await gh('/gists/' + syncCfg.profileId, { method: 'PATCH', body: JSON.stringify({ files: { [PROFILE_FILE]: { content } } }) });
+    } catch (err) {
+      if (err.kind !== 'notfound') throw err;
+      syncCfg.profileId = '';
+    }
+  }
+  if (!syncCfg.profileId) {
+    const made = await gh('/gists', { method: 'POST', body: JSON.stringify({
+      description: 'AniLog profile (top 5 and watching now, shared with friends)', public: false,
+      files: { [PROFILE_FILE]: { content } },
+    }) });
+    syncCfg.profileId = made.id;
+  }
+  syncCfg.profileBody = body;
+  saveSyncCfg();
+}
+
+async function fetchFriend(code) {
+  const headers = { Accept: 'application/vnd.github+json' };
+  if (syncCfg.token) headers.Authorization = 'Bearer ' + syncCfg.token;
+  let res;
+  try { res = await fetch('https://api.github.com/gists/' + code, { headers, cache: 'no-store' }); }
+  catch { throw new ApiError('No connection', 'network'); }
+  if (res.status === 404) throw new ApiError('No profile found for that code.', 'notfound');
+  if (res.status === 403 || res.status === 429) throw new ApiError('GitHub is limiting requests. Try again later.', 'limit');
+  if (!res.ok) throw new ApiError(`GitHub error ${res.status}`, 'other');
+  const g = await res.json();
+  const f = g.files && g.files[PROFILE_FILE];
+  if (!f) throw new ApiError('That code isn’t an AniLog profile.', 'notfound');
+  let text = f.content;
+  if (f.truncated && f.raw_url) text = await (await fetch(f.raw_url)).text();
+  const p = JSON.parse(text);
+  if (!p || p.app !== 'anilog-profile') throw new ApiError('That code isn’t an AniLog profile.', 'notfound');
+  const clean = list => (Array.isArray(list) ? list : []).filter(c => c && /^tt\d+$/.test(c.id)).slice(0, 12)
+    .map(c => ({ id: c.id, title: String(c.title || ''), year: String(c.year || ''), poster: cleanPoster(c.poster), myRating: Number.isInteger(c.myRating) ? c.myRating : null }));
+  return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching),
+    watchedCount: Number(p.watchedCount) || 0, updatedAt: Number(p.updatedAt) || 0 };
+}
+
+async function loadFriend(code, force = false) {
+  const cur = friendData.get(code);
+  if (cur && cur.loading) return;
+  if (cur && cur.p && !force && Date.now() - cur.t < 5 * 60 * 1000) return;
+  friendData.set(code, { ...(cur || {}), loading: true });
+  try {
+    const p = await fetchFriend(code);
+    friendData.set(code, { p, t: Date.now() });
+    try { localStorage.setItem(CACHE_PREFIX + 'friend.' + code, JSON.stringify(p)); } catch {}
+    const f = state.friends.find(x => x.code === code);
+    if (f && f.name !== p.name) { f.name = p.name; save(); }
+  } catch (err) {
+    let old = null;
+    try { old = JSON.parse(localStorage.getItem(CACHE_PREFIX + 'friend.' + code)); } catch {}
+    friendData.set(code, { p: (cur && cur.p) || old, t: Date.now(), err: err.message });
+  }
+  drawFriends();
+}
+
+function codeFrom(text) {
+  const m = String(text || '').match(/[0-9a-f]{20,40}/i);
+  return m ? m[0].toLowerCase() : '';
+}
+
+async function addFriend(raw) {
+  const code = codeFrom(raw);
+  const st = $('#friendmsg');
+  const say = (t, bad) => { if (st) { st.className = 'sub ' + (bad ? 'bad' : 'ok'); st.textContent = t; } else toast(t); };
+  if (!code) return say('That doesn’t look like a friend code or link.', true);
+  if (code === syncCfg.profileId) return say('That’s your own code.', true);
+  if (state.friends.some(f => f.code === code)) return say('Already in your friends.', false);
+  say('Looking up…', false);
+  try {
+    const p = await fetchFriend(code);
+    state.friends.push({ code, name: p.name });
+    friendData.set(code, { p, t: Date.now() });
+    save();
+    toast(`Added ${p.name}`);
+    drawFriends();
+  } catch (err) { say(err.message, true); }
+}
+
+function shareLink() {
+  return location.origin + location.pathname + '#/friends/add/' + syncCfg.profileId;
+}
+
+function miniRow(list, ranked) {
+  return `<div class="mini">${list.map((c, i) => `<a class="mtile" href="#/title/${c.id}">
+    <div class="tposter">${posterHTML(c.poster, 'fill', c.title)}${ranked ? `<span class="rk">${i + 1}</span>` : ''}${c.myRating != null ? `<span class="tr"><span class="you">★ ${c.myRating}</span></span>` : ''}</div>
+    <div class="tname">${esc(c.title)}</div></a>`).join('')}</div>`;
+}
+
+function drawFriends() {
+  if (parseRoute().name !== 'friends') return;
+  const mine = syncCfg.token
+    ? (syncCfg.profileId
+      ? `<p class="sub">Friends add you with this link. It shows your name, top 5 and what you’re watching.</p>
+         <div class="btnrow"><button type="button" class="btn" id="sharecode">Share my link</button><button type="button" class="btn ghost" id="copycode">Copy</button></div>`
+      : `<p class="sub">Setting up your profile…</p>`)
+    : `<p class="sub">To let friends see your list, turn on GitHub sync first. Adding friends works without it.</p>
+       <div class="btnrow"><a class="btn ghost" href="#/settings">Open Settings</a></div>`;
+  const cards = state.friends.map(f => {
+    const d = friendData.get(f.code) || {};
+    const p = d.p;
+    const head = `<div class="fhead"><div class="avatar" style="--h:${hue(f.code)}">${initials(p ? p.name : f.name) || '?'}</div>
+      <div class="meta"><div class="name">${esc(p ? p.name : f.name || 'Friend')}</div>
+      <div class="sub">${p ? `${p.watchedCount} watched${p.updatedAt ? ' · updated ' + ago(p.updatedAt) : ''}` : d.err ? '' : 'Loading…'}</div></div>
+      <button type="button" class="link danger" data-unfriend="${f.code}">Remove</button></div>`;
+    const err = d.err ? `<p class="sub bad">${esc(d.err)}${p ? ' Showing the last saved copy.' : ''}</p>` : '';
+    const body = p ? `
+      <div class="lbl fl">Top 5</div>
+      ${p.top5.length ? miniRow(p.top5, true) : '<p class="sub">Hasn’t ranked anything yet.</p>'}
+      <div class="lbl fl">Watching now</div>
+      ${p.watching.length ? miniRow(p.watching, false) : '<p class="sub">Not watching anything right now.</p>'}` : '';
+    return `<section class="card friend">${head}${err}${body}</section>`;
+  }).join('');
+
+  view.innerHTML = `
+    <section class="card">
+      <h3>Your profile</h3>
+      ${syncCfg.token ? `<div class="field"><input id="myname" type="text" maxlength="40" placeholder="Your name" value="${esc(state.name || syncCfg.login || '')}"><button type="button" class="btn ghost" id="savename">Save</button></div>` : ''}
+      ${mine}
+    </section>
+    <section class="card">
+      <h3>Add a friend</h3>
+      <p class="sub">Paste the link or code your friend sent you.</p>
+      <div class="field"><input id="friendcode" type="text" placeholder="Link or code" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button type="button" class="btn" id="addfriend">Add</button></div>
+      <p class="sub" id="friendmsg"></p>
+    </section>
+    ${cards || '<div class="empty"><p>No friends yet. Share your link, or add a friend with theirs.</p></div>'}`;
+
+  const sn = $('#savename');
+  if (sn) sn.addEventListener('click', () => { state.name = $('#myname').value.trim().slice(0, 40); save(); toast('Name saved'); });
+  const add = $('#addfriend');
+  add.addEventListener('click', () => addFriend($('#friendcode').value));
+  $('#friendcode').addEventListener('keydown', e => { if (e.key === 'Enter') addFriend(e.target.value); });
+  const shareBtn = $('#sharecode');
+  if (shareBtn) shareBtn.addEventListener('click', async () => {
+    const url = shareLink();
+    try { if (navigator.share) { await navigator.share({ title: 'Add me on AniLog', url }); return; } } catch (err) { if (err && err.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(url); toast('Link copied'); } catch { prompt('Copy your link:', url); }
+  });
+  const copyBtn = $('#copycode');
+  if (copyBtn) copyBtn.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(shareLink()); toast('Link copied'); } catch { toast(shareLink()); }
+  });
+  view.querySelectorAll('[data-unfriend]').forEach(b => confirmTap(b, 'Tap again', () => {
+    state.friends = state.friends.filter(f => f.code !== b.dataset.unfriend);
+    save();
+    drawFriends();
+  }));
+}
+
+function viewFriends(r) {
+  if (r && r.add) {
+    const code = r.add;
+    history.replaceState(null, '', '#/friends');
+    drawFriends();
+    addFriend(code);
+  } else drawFriends();
+  state.friends.forEach(f => loadFriend(f.code));
+  if (syncCfg.token && !syncCfg.profileId) syncNow().then(() => drawFriends());
+}
+
 /* ---------------- GitHub sync ----------------
    The library is kept in a private (secret) gist on the user's GitHub account.
    The token lives only in this device's storage, never in the gist or backups. */
@@ -1320,12 +1521,15 @@ async function gh(path, opts = {}, token = syncCfg.token) {
 }
 
 function syncPayload(s) {
-  return JSON.stringify({ app: 'anilog', version: 2, items: s.items, deleted: s.deleted, rank: s.rank, rankAt: s.rankAt }, null, 1);
+  return JSON.stringify({ app: 'anilog', version: 2, name: s.name, friends: s.friends, items: s.items, deleted: s.deleted, rank: s.rank, rankAt: s.rankAt }, null, 1);
 }
 
 // Merge two libraries: newest change wins per title, deletions win over older edits.
 function mergeStates(a, b) {
-  const out = { apiKey: a.apiKey, items: {}, deleted: {}, rank: [], rankAt: 0 };
+  const out = { apiKey: a.apiKey, items: {}, deleted: {}, rank: [], rankAt: 0, name: a.name || b.name || '', friends: [] };
+  const fr = new Map();
+  for (const src of [b, a]) for (const f of src.friends || []) fr.set(f.code, f);
+  out.friends = [...fr.values()];
   for (const src of [a, b]) for (const [id, t] of Object.entries(src.deleted)) out.deleted[id] = Math.max(out.deleted[id] || 0, t);
   for (const src of [a, b]) for (const [id, it] of Object.entries(src.items)) {
     const cur = out.items[id];
@@ -1384,6 +1588,7 @@ async function syncNow({ manual = false } = {}) {
     if (!remote || out !== syncPayload(remote)) {
       await gh('/gists/' + syncCfg.gistId, { method: 'PATCH', body: JSON.stringify({ files: { [GIST_FILE]: { content: out } } }) });
     }
+    await pushProfile();
     syncCfg.lastSync = Date.now();
     syncCfg.error = '';
     saveSyncCfg();
