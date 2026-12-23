@@ -867,9 +867,11 @@ function drawDetail() {
     <section class="card" id="controls"></section>
     <section class="card" id="recbox"></section>
     ${ok(info.plot) ? `<section class="card plot"><p>${esc(info.plot)}</p></section>` : ''}
+    <section class="card" id="where" hidden></section>
     ${info.type === 'series' ? '<section id="eps"></section>' : ''}
     <p class="foot"><a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a></p>`;
 
+  loadWhere(detail.id, info);
   const controls = $('#controls');
   controls.addEventListener('click', e => {
     const id = detail.id;
@@ -1779,6 +1781,50 @@ function viewFriends(r) {
   } else drawFriends();
   state.friends.forEach(f => loadFriend(f.code));
   if (syncCfg.token && !syncCfg.profileId) syncNow().then(() => drawFriends());
+}
+
+/* ---------------- Where to watch ----------------
+   Official streaming links from AniList, matched by the show's title. */
+
+const whereMem = new Map();
+async function loadWhere(id, info) {
+  const draw = links => {
+    const box = $('#where');
+    if (!box || detail.id !== id) return;
+    if (!links) { box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = `<h3>Where to watch</h3>${links.length
+      ? `<div class="where">${links.map(l => `<a class="wlink" href="${esc(l.url)}" target="_blank" rel="noopener" style="--c:${esc(l.color || '#9d8cff')}">
+          ${l.icon ? `<img src="${esc(l.icon)}" alt="" loading="lazy">` : '<span class="wdot"></span>'}<span>${esc(l.site)}</span>${l.language ? `<span class="wlang">${esc(l.language)}</span>` : ''}</a>`).join('')}</div>
+         <p class="sub" style="margin-top:10px">Availability depends on your country.</p>`
+      : '<p class="sub">No official streaming links on AniList for this one.</p>'}`;
+  };
+  if (whereMem.has(id)) return draw(whereMem.get(id));
+  const ck = CACHE_PREFIX + 'where.' + id;
+  try {
+    const c = JSON.parse(localStorage.getItem(ck));
+    if (c && Date.now() - c.t < AL_TTL) { whereMem.set(id, c.links); return draw(c.links); }
+  } catch {}
+  const title = info && info.title;
+  if (!title) return;
+  try {
+    const fmt = info.type === 'movie' ? '[MOVIE]' : '[TV, TV_SHORT, ONA, OVA]';
+    // Several entries can share a name (specials, shorts); take the most popular of the top matches.
+    const data = await al(`query($s: String) { Page(perPage: 5) { media(search: $s, type: ANIME, format_in: ${fmt}) { popularity externalLinks { site url type language color icon } } } }`, { s: title });
+    const m = data.Page.media.slice().sort((x, y) => (y.popularity || 0) - (x.popularity || 0))[0];
+    let links = null;
+    if (m) {
+      const seen = new Set();
+      links = (m.externalLinks || [])
+        .filter(l => l.type === 'STREAMING' && /^https?:\/\//.test(l.url || ''))
+        .sort((a, b) => (a.language ? 1 : 0) - (b.language ? 1 : 0))
+        .filter(l => !seen.has(l.site) && seen.add(l.site))
+        .map(l => ({ site: l.site, url: l.url, color: /^#[0-9a-f]{3,8}$/i.test(l.color || '') ? l.color : '', icon: /^https:\/\/s4\.anilist\.co\//.test(l.icon || '') ? l.icon : '', language: l.language || '' }));
+    }
+    whereMem.set(id, links);
+    try { localStorage.setItem(ck, JSON.stringify({ t: Date.now(), links })); } catch {}
+    draw(links);
+  } catch { /* offline or AniList busy: just leave the section hidden */ }
 }
 
 /* ---------------- Import from AniList / MyAnimeList ---------------- */

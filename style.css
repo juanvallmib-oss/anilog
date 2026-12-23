@@ -406,3 +406,15 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 
 .pickseg { margin: 4px 0 12px; }
 .pickseg button { flex: 1; }
+
+/* where to watch */
+.where { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.card a.wlink { color: var(--text); }
+.wlink {
+  display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px 7px 8px; border-radius: 999px;
+  background: color-mix(in srgb, var(--c) 16%, var(--chip)); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent);
+  color: var(--text); text-decoration: none; font-size: 14px; font-weight: 600;
+}
+.wlink img { width: 20px; height: 20px; border-radius: 5px; background: var(--c); padding: 3px; }
+.wdot { width: 10px; height: 10px; border-radius: 50%; background: var(--c); margin-left: 4px; }
+.wlang { color: var(--muted); font-size: 12px; font-weight: 500; }
