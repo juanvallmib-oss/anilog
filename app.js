@@ -941,20 +941,25 @@ function drawDetail() {
       ${posterHTML(info.poster, 'big', info.title)}
       <div class="hmeta">
         <h2>${esc(info.title)}</h2>
+        <div class="native" id="native"></div>
         <div class="sub">${esc([info.year, info.type === 'movie' ? 'Movie' : 'Series', info.runtime].filter(ok).join(' · '))}</div>
+        <div class="sub" id="facts"></div>
         ${ok(info.genre) ? `<div class="sub">${esc(info.genre)}</div>` : ''}
         <div class="imdbbox">${pill(info.imdb)}<div><div class="lbl">IMDb rating</div>${ok(info.votes) ? `<div class="sub">${esc(info.votes)} votes</div>` : `<div class="sub">${info.imdb == null ? 'Not rated yet' : ''}</div>`}</div></div>
+        <div id="trailerbtn"></div>
       </div>
     </section>
+    <div id="trailer"></div>
     ${detail.error ? `<div class="notice err">${esc(detail.error)}${detail.d || state.items[detail.id] ? ' Showing saved info.' : ''}</div>` : ''}
     <section class="card" id="controls"></section>
     <section class="card" id="recbox"></section>
     ${ok(info.plot) ? `<section class="card plot"><p>${esc(info.plot)}</p></section>` : ''}
     <section class="card" id="where" hidden></section>
+    <section id="related" hidden></section>
     ${info.type === 'series' ? '<section id="eps"></section>' : ''}
     <p class="foot"><a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a></p>`;
 
-  loadWhere(detail.id, info);
+  loadAniDetails(detail.id, info);
   const controls = $('#controls');
   controls.addEventListener('click', e => {
     const id = detail.id;
@@ -1904,45 +1909,101 @@ function viewFriends(r) {
 /* ---------------- Where to watch ----------------
    Official streaming links from AniList, matched by the show's title. */
 
-const whereMem = new Map();
-async function loadWhere(id, info) {
-  const draw = links => {
-    const box = $('#where');
-    if (!box || detail.id !== id) return;
-    if (!links) { box.hidden = true; return; }
+const aniMem = new Map();
+const REL_LABEL = { SEQUEL: 'Sequel', PREQUEL: 'Prequel', PARENT: 'Main story', SIDE_STORY: 'Side story', SPIN_OFF: 'Spin-off', ALTERNATIVE: 'Alternate' };
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function drawAniDetails(id, x) {
+  if (detail.id !== id) return;
+  const set = (sel, html) => { const el = $(sel); if (el) el.innerHTML = html; };
+  if (!x) { const w = $('#where'); if (w) w.hidden = true; return; }
+
+  // One quiet line of facts under the title
+  const when = d => d && d.year ? (d.month ? MONTHS[d.month - 1] + ' ' : '') + d.year : '';
+  const aired = when(x.start) && x.end && when(x.end) && when(x.end) !== when(x.start) ? `${when(x.start)} – ${when(x.end)}` : when(x.start) + (x.status === 'RELEASING' ? ' – now' : '');
+  const eps = x.episodes ? `${x.episodes} ep${x.episodes === 1 ? '' : 's'}` : x.status === 'RELEASING' ? 'Airing' : '';
+  set('#native', x.native && x.native !== detailInfo().title ? esc(x.native) : '');
+  set('#facts', esc([x.studio, eps, aired].filter(Boolean).join(' · ')));
+
+  // Trailer: only loads when tapped
+  set('#trailerbtn', x.trailer ? '<button type="button" class="btn ghost small trailerbtn" id="playtrailer">▶ Trailer</button>' : '');
+  const pb = $('#playtrailer');
+  if (pb) pb.addEventListener('click', () => {
+    const box = $('#trailer');
+    if (box.innerHTML) { box.innerHTML = ''; pb.textContent = '▶ Trailer'; return; }
+    box.innerHTML = `<div class="card trailer"><iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(x.trailer)}?autoplay=1&playsinline=1&rel=0" title="Trailer" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen></iframe></div>`;
+    pb.textContent = '✕ Close trailer';
+  });
+
+  // Where to watch
+  const box = $('#where');
+  if (box) {
     box.hidden = false;
-    box.innerHTML = `<h3>Where to watch</h3>${links.length
-      ? `<div class="where">${links.map(l => `<a class="wlink" href="${esc(l.url)}" target="_blank" rel="noopener" style="--c:${esc(l.color || '#9d8cff')}">
+    box.innerHTML = `<h3>Where to watch</h3>${x.links.length
+      ? `<div class="where">${x.links.map(l => `<a class="wlink" href="${esc(l.url)}" target="_blank" rel="noopener" style="--c:${esc(l.color || '#9d8cff')}">
           ${l.icon ? `<img src="${esc(l.icon)}" alt="" loading="lazy">` : '<span class="wdot"></span>'}<span>${esc(l.site)}</span>${l.language ? `<span class="wlang">${esc(l.language)}</span>` : ''}</a>`).join('')}</div>
          <p class="sub" style="margin-top:10px">Availability depends on your country.</p>`
       : '<p class="sub">No official streaming links on AniList for this one.</p>'}`;
-  };
-  if (whereMem.has(id)) return draw(whereMem.get(id));
-  const ck = CACHE_PREFIX + 'where.' + id;
+  }
+
+  // Related seasons and movies: one small row
+  const rel = $('#related');
+  if (rel) {
+    if (!x.related.length) { rel.hidden = true; return; }
+    rel.hidden = false;
+    rel.innerHTML = `<h2 class="sec">Related</h2><div class="mini relrow">${x.related.map(r => `<a class="mtile" href="#/search" data-q="${esc(r.name)}" data-al="${r.id}" data-en="${esc(r.en)}" data-ro="${esc(r.ro)}" data-movie="${r.format === 'MOVIE' ? 1 : ''}">
+      <div class="tposter">${posterHTML(r.cover, 'fill', r.name)}</div><div class="tname">${esc(r.name)}</div><div class="tsub">${esc(r.label)}</div></a>`).join('')}</div>`;
+    rel.querySelectorAll('[data-q]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); openAniList(a); }));
+  }
+}
+
+async function loadAniDetails(id, info) {
+  if (aniMem.has(id)) return drawAniDetails(id, aniMem.get(id));
+  const ck = CACHE_PREFIX + 'aldetail.' + id;
   try {
     const c = JSON.parse(localStorage.getItem(ck));
-    if (c && Date.now() - c.t < AL_TTL) { whereMem.set(id, c.links); return draw(c.links); }
+    if (c && Date.now() - c.t < AL_TTL) { aniMem.set(id, c.x); return drawAniDetails(id, c.x); }
   } catch {}
   const title = info && info.title;
   if (!title) return;
   try {
     const fmt = info.type === 'movie' ? '[MOVIE]' : '[TV, TV_SHORT, ONA, OVA]';
     // Several entries can share a name (specials, shorts); take the most popular of the top matches.
-    const data = await al(`query($s: String) { Page(perPage: 5) { media(search: $s, type: ANIME, format_in: ${fmt}) { popularity externalLinks { site url type language color icon } } } }`, { s: title });
-    const m = data.Page.media.slice().sort((x, y) => (y.popularity || 0) - (x.popularity || 0))[0];
-    let links = null;
+    const data = await al(`query($s: String) { Page(perPage: 5) { media(search: $s, type: ANIME, format_in: ${fmt}) {
+      id popularity title { native } episodes status startDate { year month } endDate { year month }
+      studios(isMain: true) { nodes { name } } trailer { id site }
+      externalLinks { site url type language color icon }
+      relations { edges { relationType node { id type format seasonYear title { english romaji } coverImage { large } } } }
+    } } }`, { s: title });
+    const m = data.Page.media.slice().sort((p, q) => (q.popularity || 0) - (p.popularity || 0))[0];
+    let x = null;
     if (m) {
       const seen = new Set();
-      links = (m.externalLinks || [])
-        .filter(l => l.type === 'STREAMING' && /^https?:\/\//.test(l.url || ''))
-        .sort((a, b) => (a.language ? 1 : 0) - (b.language ? 1 : 0))
-        .filter(l => !seen.has(l.site) && seen.add(l.site))
-        .map(l => ({ site: l.site, url: l.url, color: /^#[0-9a-f]{3,8}$/i.test(l.color || '') ? l.color : '', icon: /^https:\/\/s4\.anilist\.co\//.test(l.icon || '') ? l.icon : '', language: l.language || '' }));
+      x = {
+        native: (m.title && m.title.native) || '',
+        studio: (m.studios && m.studios.nodes[0] && m.studios.nodes[0].name) || '',
+        episodes: m.episodes || 0, status: m.status || '', start: m.startDate, end: m.endDate,
+        trailer: m.trailer && m.trailer.site === 'youtube' && /^[\w-]{6,20}$/.test(m.trailer.id) ? m.trailer.id : '',
+        links: (m.externalLinks || [])
+          .filter(l => l.type === 'STREAMING' && /^https?:\/\//.test(l.url || ''))
+          .sort((p, q) => (p.language ? 1 : 0) - (q.language ? 1 : 0))
+          .filter(l => !seen.has(l.site) && seen.add(l.site))
+          .map(l => ({ site: l.site, url: l.url, color: /^#[0-9a-f]{3,8}$/i.test(l.color || '') ? l.color : '', icon: /^https:\/\/s4\.anilist\.co\//.test(l.icon || '') ? l.icon : '', language: l.language || '' })),
+        related: ((m.relations && m.relations.edges) || [])
+          .filter(e => REL_LABEL[e.relationType] && e.node && e.node.type === 'ANIME')
+          .sort((p, q) => Object.keys(REL_LABEL).indexOf(p.relationType) - Object.keys(REL_LABEL).indexOf(q.relationType))
+          .slice(0, 8)
+          .map(e => {
+            const n = e.node, name = (n.title && (n.title.english || n.title.romaji)) || '';
+            const label = REL_LABEL[e.relationType] + (n.format === 'MOVIE' ? ' · Movie' : n.seasonYear ? ' · ' + n.seasonYear : '');
+            return { id: n.id, name, en: (n.title && n.title.english) || '', ro: (n.title && n.title.romaji) || '', format: n.format, cover: (n.coverImage && n.coverImage.large) || '', label };
+          }),
+      };
     }
-    whereMem.set(id, links);
-    try { localStorage.setItem(ck, JSON.stringify({ t: Date.now(), links })); } catch {}
-    draw(links);
-  } catch { /* offline or AniList busy: just leave the section hidden */ }
+    aniMem.set(id, x);
+    try { localStorage.setItem(ck, JSON.stringify({ t: Date.now(), x })); } catch {}
+    drawAniDetails(id, x);
+  } catch { /* offline or AniList busy: the extras just stay hidden */ }
 }
 
 /* ---------------- Import from AniList / MyAnimeList ---------------- */

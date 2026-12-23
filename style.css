@@ -450,3 +450,14 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
   -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); opacity: 0.85;
 }
 .pickres .hidebtn { display: none; }
+
+/* fuller show page */
+.native { color: rgba(242, 242, 245, 0.62); font-size: 13px; margin: -2px 0 4px; }
+.native:empty, #facts:empty { display: none; }
+.trailerbtn { margin-top: 12px; }
+.trailer { padding: 0; overflow: hidden; }
+.trailer iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; }
+#related .sec { margin-top: 20px; }
+.relrow { margin: 0; padding: 0 16px 8px; }
+.relrow .mtile { width: 96px; }
+.relrow .tsub { font-size: 11px; }
