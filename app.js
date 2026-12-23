@@ -207,6 +207,12 @@ function normalizeState(s) {
         eps,
       };
       if (Number.isInteger(it.ch) && it.ch > 0) out.items[id].ch = Math.min(it.ch, 99999);
+      // chd: chapters read per day ("2026-12-24": 5), for manga stats.
+      if (it.chd && typeof it.chd === 'object') {
+        const chd = {};
+        for (const [k, v] of Object.entries(it.chd).sort().slice(-400)) if (/^\d{4}-\d{2}-\d{2}$/.test(k) && Number.isInteger(v) && v > 0) chd[k] = Math.min(v, 9999);
+        if (Object.keys(chd).length) out.items[id].chd = chd;
+      }
       if (Number(it.importedAt) > 0) out.items[id].importedAt = Number(it.importedAt);
       if (Number(it.watchedAt) > 1e12) out.items[id].watchedAt = Number(it.watchedAt);
       if (typeof it.note === 'string' && it.note.trim()) out.items[id].note = it.note.trim().slice(0, NOTE_MAX);
@@ -286,7 +292,7 @@ function backupRead() {
    items leave a dated marker, and the ranking order has its own date. Sync
    uses these to merge two devices without losing either side's edits. */
 const NOTE_MAX = 60;
-const itemBody = it => JSON.stringify([it.status, it.myRating, it.eps, it.addedAt, it.note || '', it.ch || 0]);
+const itemBody = it => JSON.stringify([it.status, it.myRating, it.eps, it.addedAt, it.note || '', it.ch || 0, it.chd || null]);
 function snapOf(s) {
   const body = {}, at = {};
   for (const [id, it] of Object.entries(s.items)) { body[id] = itemBody(it); at[id] = it.updatedAt; }
@@ -568,7 +574,7 @@ function viewLibrary() {
     return;
   }
   body.innerHTML = `
-    ${manga ? '' : `${statsStrip()}
+    ${manga ? mangaStrip() : `${statsStrip()}
     <div id="upnext"></div>`}
     <div class="seg">${filters.map(([k, l]) => `<button type="button" data-filter="${k}" class="${k === libFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
     <div class="toolbar"><span class="modesw"><button type="button" data-mode="anime" class="${manga ? '' : 'on'}">Anime</button><button type="button" data-mode="manga" class="${manga ? 'on' : ''}">Manga</button></span>
@@ -1191,6 +1197,63 @@ function drawControls() {
   drawChapters();
 }
 
+// Count chapters per day so manga gets its own stats. Going back down takes them off today.
+const isoDay = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function logChapters(it, delta) {
+  if (!delta) return;
+  const k = isoDay();
+  it.chd = it.chd || {};
+  it.chd[k] = Math.max(0, (it.chd[k] || 0) + delta);
+  if (!it.chd[k]) delete it.chd[k];
+  if (!Object.keys(it.chd).length) delete it.chd;
+}
+
+function computeMangaStats(s = state) {
+  const now = new Date();
+  const mon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
+  const weekK = isoDay(mon), monthK = isoDay(new Date(now.getFullYear(), now.getMonth(), 1)), yearK = isoDay(new Date(now.getFullYear(), 0, 1));
+  const out = { week: 0, month: 0, year: 0, total: 0, streak: 0, best: 0, reading: [], any: false };
+  const days = new Set();
+  const mangas = Object.values(s.items).filter(isManga);
+  out.any = mangas.length > 0;
+  for (const it of mangas) {
+    out.total += it.ch || 0;
+    for (const [k, v] of Object.entries(it.chd || {})) {
+      days.add(k);
+      if (k >= yearK) out.year += v;
+      if (k >= monthK) out.month += v;
+      if (k >= weekK) out.week += v;
+    }
+  }
+  // Streak: days in a row with a chapter read, counting back from today (or yesterday).
+  let t = Date.now(), cur = 0;
+  if (!days.has(isoDay(t))) t -= 864e5;
+  while (days.has(isoDay(t))) { cur++; t -= 864e5; }
+  let best = 0, run = 0, prev = null;
+  for (const k of [...days].sort()) {
+    const d = new Date(k + 'T12:00:00').getTime();
+    run = prev != null && Math.round((d - prev) / 864e5) === 1 ? run + 1 : 1;
+    best = Math.max(best, run); prev = d;
+  }
+  out.streak = cur; out.best = best;
+  out.reading = mangas.filter(i => i.status === 'watching').map(it => {
+    const c = cacheRead(it.id), total = (c && c.d && c.d.chapters) || 0;
+    return { it, ch: it.ch || 0, total };
+  }).sort((a, b) => (b.it.updatedAt || 0) - (a.it.updatedAt || 0));
+  return out;
+}
+
+function mangaStrip() {
+  if (MIN) return '';
+  const m = computeMangaStats();
+  if (!m.any) return '';
+  return `<a class="statstrip" href="#/stats">
+    <span><strong>${m.week}</strong> ch this week</span>
+    <span class="dotsep"></span>
+    <span><strong>${m.streak}</strong>-day streak</span>
+    <span class="chev">›</span></a>`;
+}
+
 // Manga: one stepper for chapters read, instead of an episode list.
 function drawChapters() {
   const box = $('#chap');
@@ -1205,6 +1268,7 @@ function drawChapters() {
     if (total) n = Math.min(n, total);
     const { it, created } = ensureItem(detail.id, 'watching');
     if (!it) return;
+    logChapters(it, n - (it.ch || 0));
     if (n) it.ch = n; else delete it.ch;
     if (it.status === 'plan' && n > 0) it.status = 'watching';
     save();
@@ -2001,6 +2065,23 @@ function viewStats() {
     <h2 class="sec">Your top 5</h2>
     ${st.top5.length ? `<div class="mini pad">${st.top5.map((it, i) => `<a class="mtile" href="#/title/${it.id}"><div class="tposter">${posterHTML(it.poster, 'fill', it.title)}<span class="rk">${i + 1}</span></div><div class="tname">${esc(it.title)}</div></a>`).join('')}</div>`
       : '<p class="hint">Mark shows as Watched to rank them.</p>'}
+
+    ${(() => {
+      const m = computeMangaStats();
+      if (!m.any) return '';
+      return `<h2 class="sec">Manga</h2>
+      <div class="statgrid">
+        <div class="stat"><div class="lbl">This week</div><div class="big">${m.week}</div><div class="sub">chapter${m.week === 1 ? '' : 's'}</div></div>
+        <div class="stat"><div class="lbl">This month</div><div class="big">${m.month}</div><div class="sub">chapter${m.month === 1 ? '' : 's'}</div></div>
+        <div class="stat"><div class="lbl">This year</div><div class="big">${m.year}</div><div class="sub">${m.total} read in all</div></div>
+        <div class="stat"><div class="lbl">Reading streak</div><div class="big">${m.streak} day${m.streak === 1 ? '' : 's'}</div><div class="sub">Best: ${m.best}</div></div>
+      </div>
+      ${m.reading.length ? `<div class="list" style="margin-top:12px">${m.reading.map(r => `<a class="row" href="#/title/${r.it.id}">${posterHTML(r.it.poster, '', r.it.title)}
+        <div class="meta"><div class="name">${esc(r.it.title)}</div>
+        <div class="sub">${r.total ? `Ch ${Math.min(r.ch, r.total)} of ${r.total} · ${r.total > r.ch ? `${r.total - r.ch} left` : 'all caught up'}` : `${r.ch} chapter${r.ch === 1 ? '' : 's'} read`}</div>
+        ${r.total ? `<div class="bar"><span style="width:${Math.min(100, Math.round(r.ch / r.total * 100))}%"></span></div>` : ''}</div></a>`).join('')}</div>` : ''}
+      ${m.year ? '' : '<p class="hint">Use the chapter counter on a manga’s page and your chapters and streak fill in here.</p>'}`;
+    })()}
 
     <p class="foot">Hours count episodes you tick and movies you mark Watched, using each show’s episode length.</p>`;
   // Make sure episode lengths and genres are known, then redraw once.
