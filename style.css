@@ -655,3 +655,78 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 .stepper input::-webkit-outer-spin-button, .stepper input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .chbar { height: 4px; margin-top: 12px; border-radius: 2px; background: var(--chip); overflow: hidden; }
 .chbar span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+
+/* ---------- owner's test switch ---------- */
+.labrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.switch { flex: none; position: relative; width: 50px; height: 30px; border: 0; border-radius: 15px; padding: 0; background: var(--chip); transition: background 0.2s; }
+.switch span { position: absolute; left: 3px; top: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: transform 0.2s; }
+.switch.on { background: var(--accent); }
+.switch.on span { transform: translateX(20px); }
+
+/* ---------- minimal look (html.min, owner's test) ----------
+   Same features, less chrome: no boxes, no coloured badges, text tabs, icon-only tab bar. */
+html.min #topbar h1 { font-size: 28px; font-weight: 700; }
+html.min .sec { font-size: 17px; font-weight: 700; margin: 26px 16px 10px; letter-spacing: -0.01em; }
+html.min .lbl { letter-spacing: 0.04em; font-weight: 600; }
+
+/* tab bar: icons only */
+html.min #tabs { padding: 4px 6px; border-radius: 26px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); }
+html.min #tabs a { font-size: 0; gap: 0; padding: 11px 0; }
+html.min #tabs a.on { background: none; }
+html.min #tabs svg { width: 24px; height: 24px; }
+html.min body { padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px)); }
+
+/* sections instead of boxes */
+html.min .card { background: none; border: 0; border-top: 1px solid var(--line); border-radius: 0; margin: 0 16px; padding: 18px 0; }
+html.min .hero + #trailer + .notice + .card, html.min .hero + #trailer + .card { border-top: 0; }
+html.min .list { background: none; border: 0; border-radius: 0; }
+html.min .row { background: none; padding: 10px 0; }
+html.min .rrow.dragging { background: var(--raised); padding: 10px 8px; border-radius: 12px; }
+html.min .notice { background: none; border: 0; padding: 4px 0; }
+
+/* filters and tabs as plain text */
+html.min .seg { gap: 20px; }
+html.min .seg button { border: 0; background: none; padding: 6px 0; font-size: 15px; color: var(--muted); }
+html.min .seg button.on { background: none; color: var(--text); }
+html.min .seg .count { display: none; }
+html.min .chips button { border: 0; background: none; padding: 6px 0; margin-right: 10px; font-size: 14px; }
+html.min .chips button.on { background: none; color: var(--text); }
+html.min .modesw { background: none; padding: 0; gap: 14px; }
+html.min .modesw button { padding: 4px 0; font-size: 14px; }
+html.min .modesw button.on { background: none; box-shadow: none; }
+html.min .toolbar select { border: 0; background: none; padding: 4px 0; color: var(--muted); text-align: right; }
+html.min .searchbar input { border: 0; background: rgba(255, 255, 255, 0.06); border-radius: 12px; }
+
+/* posters: no badges or heavy shadows */
+html.min .tposter { border-radius: 8px; box-shadow: none; }
+html.min .tposter::after { background: none; }
+html.min .poster.big { border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5); }
+html.min .tname { font-weight: 500; }
+html.min .hidebtn { width: 22px; height: 22px; font-size: 14px; line-height: 22px; opacity: 0.6; }
+
+/* scores: plain numbers, no colours */
+html.min .pill { background: none !important; color: var(--text) !important; padding: 0; min-width: 0; font-weight: 600; }
+html.min .tl .pill, html.min .mtile .pill { background: rgba(12, 12, 16, 0.7) !important; color: #fff !important; padding: 2px 6px; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+html.min .imdbbox .pill { font-size: 22px; padding: 0; min-width: 0; }
+html.min .scores .lbl, html.min .scores .pill { display: none; }
+html.min .mine::before { content: '★ '; }
+html.min .ratehead .mine::before { content: none; }
+html.min .mine { color: var(--muted); font-weight: 600; }
+
+/* rating: a quiet row of numbers */
+html.min .rate { gap: 0; }
+html.min .rate button { background: none; padding: 9px 0; font-weight: 500; color: var(--muted); border-radius: 8px; }
+html.min .rate button.on { background: none; color: var(--text); }
+html.min .rate button.cur { box-shadow: none; background: var(--text); color: var(--bg); font-weight: 700; }
+html.min .mine.big { color: var(--text); }
+
+/* where to watch: text links */
+html.min .where { gap: 4px 18px; }
+html.min .wlink { background: none; border: 0; padding: 4px 0; font-weight: 500; }
+html.min .wlink img { width: 18px; height: 18px; padding: 2px; }
+
+/* up next and stats */
+html.min .upcard { background: none; padding: 0; }
+html.min .statstrip { display: none; }
+html.min .backdrop { filter: blur(32px) saturate(1.1) brightness(0.45); }
+html.min #view > .card:first-child { border-top: 0; padding-top: 8px; }

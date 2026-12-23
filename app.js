@@ -10,6 +10,12 @@ const STATUSES = [
   { key: 'watched', label: 'Watched' },
 ];
 const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Watched' };
+// Minimal look: a test switch only the app's owner sees, saved on this device only.
+const OWNER_LOGIN = 'juanvallmib-oss';
+const MIN_KEY = 'anilog.min';
+let MIN = false;
+try { MIN = localStorage.getItem(MIN_KEY) === '1'; } catch {}
+document.documentElement.classList.toggle('min', MIN);
 const MANGA_LABEL = { plan: 'Plan to read', watching: 'Reading', watched: 'Read' };
 const isManga = it => !!it && it.type === 'manga';
 const stLabel = (it, st = it && it.status) => (isManga(it) ? MANGA_LABEL : STATUS_LABEL)[st];
@@ -578,9 +584,9 @@ function viewLibrary() {
     list = sortItems(list, libSort);
     $('#libgrid').innerHTML = list.length ? `<div class="grid">${list.map(i => tileHTML(`#/title/${i.id}`, {
       poster: i.poster, title: i.title,
-      sub: libSort === 'year' ? i.year : libFilter === 'all' ? stLabel(i) : i.year,
-      tl: num(i.imdbRating) != null ? `<span class="pill ${rClass(num(i.imdbRating))}">${fmt(num(i.imdbRating))}</span>` : '',
-      tr: i.myRating != null ? `<span class="you">★ ${i.myRating}</span>` : '',
+      sub: [libSort === 'year' ? i.year : libFilter === 'all' ? stLabel(i) : i.year, MIN && i.myRating != null ? '★ ' + i.myRating : ''].filter(Boolean).join(' · '),
+      tl: MIN ? '' : num(i.imdbRating) != null ? `<span class="pill ${rClass(num(i.imdbRating))}">${fmt(num(i.imdbRating))}</span>` : '',
+      tr: !MIN && i.myRating != null ? `<span class="you">★ ${i.myRating}</span>` : '',
     })).join('')}</div>` : `<div class="empty"><p>${libGenre ? 'Nothing matches.' : manga && !items.length ? 'No manga yet. Search above to add some.' : 'Nothing in this list yet.'}</p></div>`;
   };
   drawGrid();
@@ -1574,7 +1580,13 @@ function onEpisodesClick(e) {
 
 function viewSettings() {
   const items = Object.values(state.items);
-  view.innerHTML = `
+  const owner = syncCfg.login === OWNER_LOGIN;
+  view.innerHTML = `${owner ? `
+    <section class="card">
+      <div class="labrow"><div><h3>Minimal look</h3><p class="sub">Test version. Only changes this phone.</p></div>
+        <button type="button" class="switch${MIN ? ' on' : ''}" id="mintoggle" role="switch" aria-checked="${MIN}" aria-label="Minimal look"><span></span></button></div>
+      ${MIN ? '<p><a href="#/stats">Your stats ›</a></p>' : ''}
+    </section>` : ''}
     <section class="card">
       <h3>IMDb ratings</h3>
       <p class="sub">Ratings come from IMDb through the free OMDb API. Get a free key, open the activation link they email you, then paste the key here.</p>
@@ -1638,6 +1650,13 @@ function viewSettings() {
 
   const keyInput = $('#key');
   const status = $('#keystatus');
+  const mt = $('#mintoggle');
+  if (mt) mt.addEventListener('click', () => {
+    MIN = !MIN;
+    try { localStorage.setItem(MIN_KEY, MIN ? '1' : '0'); } catch {}
+    document.documentElement.classList.toggle('min', MIN);
+    viewSettings();
+  });
   const saveBtn = $('#savekey');
   saveBtn.addEventListener('click', async () => {
     const k = keyInput.value.trim();
@@ -1931,7 +1950,7 @@ function drawUpNext() {
 }
 
 function statsStrip() {
-  if (!Object.keys(state.items).length) return '';
+  if (MIN || !Object.keys(state.items).length) return '';
   const st = computeStats();
   return `<a class="statstrip" href="#/stats">
     <span><strong>${fmtHours(st.week)}</strong> this week</span>
