@@ -1772,7 +1772,7 @@ function viewSettings() {
 
     <section class="card">
       <h3>Crunchyroll</h3>
-      <p class="sub">${syncCfg.crAt ? `<strong>Automatic.</strong> Episodes you finish on Crunchyroll get ticked here by themselves. Last new episode ${ago(syncCfg.crAt)}.` : 'Copy your watch history with the Chrome extension (<strong>Copy watch history</strong>) and paste it here. Finished episodes get ticked.'}</p>
+      <p class="sub">Copy your watch history with the Chrome extension (<strong>Copy watch history</strong>) and paste it here. Finished episodes get ticked.</p>
       <div class="btnrow"><button type="button" class="btn" id="crpaste">Paste from Crunchyroll</button><label class="btn ghost filelabel">Choose file<input type="file" id="crfile" accept=".json,application/json"></label></div>
       <div id="crbox"></div>
       <div id="crlog"></div>
@@ -3142,19 +3142,6 @@ async function importCrunchyroll(text) {
   return !stopped;
 }
 
-// Automatic: a GitHub job saves your Crunchyroll history as crunchyroll.json in the sync gist.
-const CR_FILE = 'crunchyroll.json';
-async function crFromGist(gist) {
-  const f = gist && gist.files && gist.files[CR_FILE];
-  if (!f || crImporting) return;
-  let text = f.content || '';
-  if (f.truncated && f.raw_url) text = await (await fetch(f.raw_url, { cache: 'no-store' })).text();
-  let at = 0;
-  try { at = JSON.parse(text).at || 0; } catch {}
-  if (!at || at <= (syncCfg.crAt || 0)) return;
-  if (await importCrunchyroll(text)) { syncCfg.crAt = at; saveSyncCfg(); }
-}
-
 function importLog(html, cls = 'sub') {
   const el = $('#importlog');
   if (el) el.innerHTML = `<p class="${cls}" style="margin-top:12px">${html}</p>`;
@@ -3411,7 +3398,6 @@ async function syncNow({ manual = false } = {}) {
     for (const [id, t] of Object.entries(dirtyItems)) if (syncCfg.dirtyItems && syncCfg.dirtyItems[id] === t) delete syncCfg.dirtyItems[id];
     syncCfg.remoteRankAt = Math.max(syncCfg.remoteRankAt || 0, state.rankAt || 0);
     await pushProfile();
-    setTimeout(() => crFromGist(gist).catch(() => {}), 0);
     syncCfg.lastSync = Date.now();
     syncCfg.error = '';
     saveSyncCfg();
