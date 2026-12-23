@@ -133,10 +133,10 @@ function normalizeState(s) {
   }
   if (s && Array.isArray(s.sent)) {
     const cutoff = Date.now() - 60 * 24 * 60 * 60 * 1000;
-    out.sent = s.sent.filter(r => r && /^[0-9a-f]{20,40}$/i.test(r.to) && /^tt\d+$/.test(r.id) && Number(r.at) > cutoff)
+    out.sent = s.sent.filter(r => r && /^[0-9a-f]{20,40}$/i.test(r.to) && /^(tt|al)\d+$/.test(r.id) && Number(r.at) > cutoff)
       .map(r => ({ to: r.to, id: r.id, title: String(r.title || ''), year: String(r.year || ''), poster: cleanPoster(r.poster), at: Number(r.at) })).slice(-40);
   }
-  if (s && s.dismissed && typeof s.dismissed === 'object') for (const k of Object.keys(s.dismissed)) if (/^[0-9a-f]{20,40}:tt\d+$/i.test(k)) out.dismissed[k] = true;
+  if (s && s.dismissed && typeof s.dismissed === 'object') for (const k of Object.keys(s.dismissed)) if (/^[0-9a-f]{20,40}:(tt|al)\d+$/i.test(k)) out.dismissed[k] = true;
   if (typeof s === 'object' && s && typeof s.name === 'string') out.name = s.name.trim().slice(0, 40);
   if (s && Array.isArray(s.friends)) {
     const seen = new Set();
@@ -148,7 +148,7 @@ function normalizeState(s) {
   if (typeof s.apiKey === 'string') out.apiKey = s.apiKey.trim();
   if (s.items && typeof s.items === 'object') {
     for (const [id, it] of Object.entries(s.items)) {
-      if (!/^tt\d+$/.test(id) || !it || typeof it !== 'object') continue;
+      if (!/^(tt|al)\d+$/.test(id) || !it || typeof it !== 'object') continue;
       const eps = {};
       if (it.eps && typeof it.eps === 'object') {
         // A tick is either a date (ms) or true for ticks made before dates were saved.
@@ -176,7 +176,7 @@ function normalizeState(s) {
   if (s.deleted && typeof s.deleted === 'object') {
     const cutoff = Date.now() - 180 * 24 * 60 * 60 * 1000;
     for (const [id, t] of Object.entries(s.deleted)) {
-      if (/^tt\d+$/.test(id) && Number(t) > cutoff && !out.items[id]) out.deleted[id] = Number(t);
+      if (/^(tt|al)\d+$/.test(id) && Number(t) > cutoff && !out.items[id]) out.deleted[id] = Number(t);
     }
   }
   if (Number(s.rankAt) > 0) out.rankAt = Number(s.rankAt);
@@ -423,7 +423,7 @@ const scrollPos = {};
 
 function parseRoute() {
   const [name, arg] = location.hash.replace(/^#\/?/, '').split('/');
-  if (name === 'title' && /^tt\d+$/.test(arg || '')) return { name: 'title', id: arg };
+  if (name === 'title' && /^(tt|al)\d+$/.test(arg || '')) return { name: 'title', id: arg };
   if (name === 'stats') return { name: 'stats' };
   if (name === 'friends' && arg === 'add') return { name: 'friends', add: location.hash.split('/')[3] || '' };
   if (TABS[name]) return { name };
@@ -914,7 +914,29 @@ function removeItem(id) {
   } });
 }
 
+async function loadAniTitle(id) {
+  const cached = cacheRead(id);
+  if (cached && Date.now() - cached.t < AL_TTL) return cached;
+  const data = await al(`query($id: Int) { Media(id: $id, type: ANIME) { id format episodes duration seasonYear startDate { year } endDate { year } status
+    title { english romaji } description(asHtml: false) genres averageScore coverImage { large } } }`, { id: Number(id.slice(2)) });
+  const m = data.Media;
+  const y1 = (m.startDate && m.startDate.year) || m.seasonYear, y2 = m.endDate && m.endDate.year;
+  const movie = m.format === 'MOVIE';
+  const plot = String(m.description || '').replace(/<[^>]*>/g, ' ').replace(/\(Source:[^)]*\)/gi, '').replace(/\s+/g, ' ').trim();
+  const d = {
+    Title: (m.title && (m.title.english || m.title.romaji)) || 'Untitled', Type: movie ? 'movie' : 'series',
+    Year: y1 ? (y2 && y2 !== y1 ? `${y1}–${y2}` : m.status === 'RELEASING' ? `${y1}–` : String(y1)) : '',
+    Poster: (m.coverImage && m.coverImage.large) || 'N/A', imdbRating: 'N/A', imdbVotes: 'N/A',
+    Genre: (m.genres || []).join(', '), Runtime: m.duration ? `${m.duration} min` : 'N/A', Plot: plot.length > 600 ? plot.slice(0, 597) + '…' : plot || 'N/A',
+    totalSeasons: '1', anilist: true, alScore: m.averageScore ? m.averageScore / 10 : null,
+  };
+  const n = movie ? 0 : Math.min(m.episodes || 0, 500);
+  const e = { t: Date.now(), d, s: { 1: Array.from({ length: n }, (_, i) => ({ e: i + 1, t: `Episode ${i + 1}`, r: null, d: '' })) } };
+  cacheWrite(id, e);
+  return e;
+}
 async function viewTitle(id, token) {
+  if (id.startsWith('al')) return viewAniTitle(id, token);
   const cached = cacheRead(id);
   detail = { id, e: cached, d: cached ? cached.d : null, season: null, loadingSeasons: false, seasonErrors: [], error: '' };
   const lib = state.items[id];
@@ -949,6 +971,23 @@ async function viewTitle(id, token) {
   }
 }
 
+async function viewAniTitle(id, token) {
+  const cached = cacheRead(id);
+  detail = { id, e: cached, d: cached ? cached.d : null, season: null, loadingSeasons: false, seasonErrors: [], error: '' };
+  if (detail.d || state.items[id]) { drawDetail(); drawEpisodes(); }
+  else view.innerHTML = '<div class="loading">Loading…</div>';
+  try {
+    const e = await loadAniTitle(id);
+    if (token !== renderToken) return;
+    detail.e = e; detail.d = e.d;
+    refreshSnapshot(id, e.d);
+    drawDetail(); drawEpisodes();
+  } catch (err) {
+    if (token !== renderToken) return;
+    if (detail.d || state.items[id]) { detail.error = err.message; drawDetail(); }
+    else view.innerHTML = `<div class="notice err">${esc(err.message)}</div>`;
+  }
+}
 function detailInfo() {
   const d = detail.d;
   if (d) {
@@ -974,7 +1013,7 @@ function drawDetail() {
         <div class="sub">${esc([info.year, info.type === 'movie' ? 'Movie' : 'Series', info.runtime].filter(ok).join(' · '))}</div>
         <div class="sub" id="facts"></div>
         ${ok(info.genre) ? `<div class="sub">${esc(info.genre)}</div>` : ''}
-        <div class="imdbbox">${pill(info.imdb)}<div><div class="lbl">IMDb rating</div>${ok(info.votes) ? `<div class="sub">${esc(info.votes)} votes</div>` : `<div class="sub">${info.imdb == null ? 'Not rated yet' : ''}</div>`}</div></div>
+        ${detail.d && detail.d.anilist ? `<div class="imdbbox">${pill(detail.d.alScore)}<div><div class="lbl">AniList score</div><div class="sub">Not on IMDb</div></div></div>` : `<div class="imdbbox">${pill(info.imdb)}<div><div class="lbl">IMDb rating</div>${ok(info.votes) ? `<div class="sub">${esc(info.votes)} votes</div>` : `<div class="sub">${info.imdb == null ? 'Not rated yet' : ''}</div>`}</div></div>`}
         <div id="trailerbtn"></div>
       </div>
     </section>
@@ -986,7 +1025,7 @@ function drawDetail() {
     <section class="card" id="where" hidden></section>
     <section id="related" hidden></section>
     ${info.type === 'series' ? '<section id="eps"></section>' : ''}
-    <p class="foot"><a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a></p>`;
+    <p class="foot">${detail.id.startsWith('al') ? `<a href="https://anilist.co/anime/${detail.id.slice(2)}" target="_blank" rel="noopener">View on AniList</a>` : `<a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a>`}</p>`;
 
   loadAniDetails(detail.id, info);
   const controls = $('#controls');
@@ -1078,7 +1117,7 @@ function drawEpisodes() {
   const errHTML = errs.length ? `<div class="notice err">Some seasons didn’t load: ${esc(errs.slice(0, 3).join(' · '))}${errs.length > 3 ? ' …' : ''}</div>` : '';
 
   if (!seasons.length) {
-    let msg = 'No episode data on IMDb for this title.';
+    let msg = detail.d.anilist ? 'AniList doesn’t list the episodes for this one yet.' : 'No episode data on IMDb for this title.';
     if (detail.loadingSeasons) msg = 'Loading episode ratings…';
     box.innerHTML = `<h3 class="sec">Episodes</h3>${errs.length ? errHTML : `<div class="card muted">${msg}</div>`}`;
     return;
@@ -1093,20 +1132,21 @@ function drawEpisodes() {
   const maxLen = Math.max(...seasons.map(k => s[k].length));
   const cols = Array.from({ length: maxLen }, (_, i) => i + 1);
 
+  const rated = seasons.some(k => s[k].some(ep => ep.r != null));
   box.innerHTML = `
-    <h3 class="sec">Episode ratings</h3>
-    <p class="hint">${seasons.length} season${seasons.length === 1 ? '' : 's'} · ${seasons.reduce((n, k) => n + s[k].length, 0)} episodes · average ${fmt(allAvg)}${detail.loadingSeasons ? ' · loading more…' : ''}</p>
+    <h3 class="sec">${rated ? 'Episode ratings' : 'Episodes'}</h3>
+    <p class="hint">${seasons.length} season${seasons.length === 1 ? '' : 's'} · ${seasons.reduce((n, k) => n + s[k].length, 0)} episodes${rated ? ` · average ${fmt(allAvg)}` : ''}${detail.loadingSeasons ? ' · loading more…' : ''}</p>
     ${errHTML}
-    <div class="heat-wrap"><table class="heat">
+    ${rated ? `<div class="heat-wrap"><table class="heat">
       <thead><tr><th></th>${cols.map(c => `<th>${c}</th>`).join('')}</tr></thead>
       <tbody>${seasons.map(k => `<tr><th><button type="button" data-season="${k}" class="${k === sel ? 'on' : ''}">S${k}</button></th>${cols.map(c => {
         const ep = s[k][c - 1];
         return ep ? `<td class="${rClass(ep.r)}" data-season="${k}" title="S${k} E${ep.e}">${ep.r == null ? '' : ep.r.toFixed(1)}</td>` : '<td class="blank"></td>';
       }).join('')}</tr>`).join('')}</tbody>
-    </table></div>
+    </table></div>` : ''}
     ${seasons.length > 1 ? `<div class="chips">${seasons.map(k => `<button type="button" data-season="${k}" class="${k === sel ? 'on' : ''}">Season ${k}</button>`).join('')}</div>` : ''}
     <div class="season-head">
-      <div><strong>Season ${sel}</strong> <span class="sub">· avg ${fmt(avg(eps))}${lib ? ` · ${watchedIn}/${eps.length} seen` : ''}</span></div>
+      <div><strong>Season ${sel}</strong> <span class="sub">${rated ? `· avg ${fmt(avg(eps))}` : ''}${lib ? ` · ${watchedIn}/${eps.length} seen` : ''}</span></div>
       <button type="button" class="link" id="markseason">${eps.length && watchedIn === eps.length ? 'Unmark all' : 'Mark all seen'}</button>
     </div>
     <div class="list">${eps.map(ep => {
@@ -1604,7 +1644,7 @@ const hiddenCount = () => Object.values(state.hidden).filter(h => h.on).length;
 function alTile(m, sub, opts = {}) {
   const hide = opts.hide !== false;
   const sc = m.averageScore ? m.averageScore / 10 : null;
-  return `<a class="tile" href="#/search" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}">
+  return `<a class="tile" href="#/search" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}" data-year="${m.seasonYear || ''}">
     <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></span>` : ''}${hide ? `<button type="button" class="hidebtn" data-hide="${m.id}" data-title="${esc(alName(m))}" aria-label="Not interested">&times;</button>` : ''}${opts.tr ? `<span class="tr">${opts.tr}</span>` : ''}</div>
     <div class="tname">${esc(alName(m))}</div>
     <div class="tsub">${esc(sub)}</div>
@@ -1661,7 +1701,7 @@ function pickHTML() {
   else if (pickNew === false) result = '<p class="sub">Couldn’t find anything new that matches. Try another genre.</p>';
   else if (pickNew) {
     const m = pickNew, sc = m.averageScore ? m.averageScore / 10 : null;
-    result = `<a class="pickres" href="#/search" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}">
+    result = `<a class="pickres" href="#/search" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}" data-year="${m.seasonYear || ''}">
       ${posterHTML(m.coverImage && m.coverImage.large, 'big', alName(m))}<div><div class="name">${esc(alName(m))}</div>
       <div class="sub">${esc([m.seasonYear, m.format === 'MOVIE' ? 'Movie' : 'Series'].filter(Boolean).join(' · '))}</div>
       <div class="sub">${esc((m.genres || []).slice(0, 3).join(' · '))}</div>
@@ -1774,25 +1814,25 @@ async function openAniList(a) {
   let tt = null;
   try { tt = localStorage.getItem(key); } catch {}
   if (tt) { location.hash = '#/title/' + tt; return; }
-  const fallback = msg => {
-    if (parseRoute().name === 'search') { toast(state.apiKey ? 'Couldn’t find this one on IMDb, so it can’t be opened yet.' : 'Add your OMDb key in Settings to open shows.'); return; }
-    if (msg) toast(msg);
-    search.q = a.dataset.q; search.type = '';
-    pendingQuery = a.dataset.q;
-    location.hash = '#/search';
+  // Not on IMDb (or no OMDb key): open the AniList version of the page instead.
+  const fallback = () => {
+    try { localStorage.setItem(key, 'al' + alId); } catch {}
+    location.hash = '#/title/al' + alId;
   };
+  if (!/^\d+$/.test(alId)) return;
   if (!state.apiKey) return fallback();
   if (opening) return;
   opening = true;
   a.classList.add('busy');
   try {
-    const d = await findOnImdb({ titles: [a.dataset.en, a.dataset.ro].filter(Boolean), movie: !!a.dataset.movie });
+    const d = await findOnImdb({ titles: [a.dataset.en, a.dataset.ro].filter(Boolean), movie: !!a.dataset.movie, year: a.dataset.year });
     if (d && d.imdbID) {
       try { localStorage.setItem(key, d.imdbID); } catch {}
       location.hash = '#/title/' + d.imdbID;
-    } else fallback('Couldn’t match it on IMDb, so here are search results.');
+    } else fallback();
   } catch (err) {
-    fallback(err.kind === 'network' ? 'No connection.' : 'Couldn’t match it on IMDb, so here are search results.');
+    if (err.kind === 'network') toast('No connection.');
+    else fallback();
   } finally {
     opening = false;
     a.classList.remove('busy');
@@ -1875,11 +1915,11 @@ async function fetchFriend(code) {
   if (f.truncated && f.raw_url) text = await (await fetch(f.raw_url)).text();
   const p = JSON.parse(text);
   if (!p || p.app !== 'anilog-profile') throw new ApiError('That code isn’t an AniLog profile.', 'notfound');
-  const clean = list => (Array.isArray(list) ? list : []).filter(c => c && /^tt\d+$/.test(c.id)).slice(0, 12)
+  const clean = list => (Array.isArray(list) ? list : []).filter(c => c && /^(tt|al)\d+$/.test(c.id)).slice(0, 12)
     .map(c => ({ id: c.id, title: String(c.title || ''), year: String(c.year || ''), poster: cleanPoster(c.poster), myRating: Number.isInteger(c.myRating) ? c.myRating : null }));
-  const activity = (Array.isArray(p.activity) ? p.activity : []).filter(c => c && /^tt\d+$/.test(c.id) && STATUS_LABEL[c.status]).slice(0, 15)
+  const activity = (Array.isArray(p.activity) ? p.activity : []).filter(c => c && /^(tt|al)\d+$/.test(c.id) && STATUS_LABEL[c.status]).slice(0, 15)
     .map(c => ({ ...clean([c])[0], status: c.status, at: Number(c.at) || 0 }));
-  const recs = (Array.isArray(p.recs) ? p.recs : []).filter(r => r && /^tt\d+$/.test(r.id) && typeof r.to === 'string').slice(-30)
+  const recs = (Array.isArray(p.recs) ? p.recs : []).filter(r => r && /^(tt|al)\d+$/.test(r.id) && typeof r.to === 'string').slice(-30)
     .map(r => ({ to: r.to, id: r.id, title: String(r.title || ''), year: String(r.year || ''), poster: cleanPoster(r.poster), at: Number(r.at) || 0 }));
   const ps = p.stats && typeof p.stats === 'object' ? p.stats : null;
   const stats = ps ? { week: Number(ps.week) || 0, month: Number(ps.month) || 0, year: Number(ps.year) || 0, streak: Number(ps.streak) || 0,
@@ -2220,11 +2260,23 @@ const baseTitle = t => String(t).replace(/\s*(?:[:(]|-\s).*$/, '').replace(/\s+(
 async function findOnImdb(entry) {
   const tries = [];
   for (const t of entry.titles) { tries.push(t); const b = baseTitle(t); if (b && b !== t) tries.push(b); }
+  const year = parseInt(entry.year, 10) || 0;
+  const yearOk = y => !year || Math.abs((parseInt(y, 10) || 0) - year) <= 1;
+  const fatal = err => err.kind === 'key' || err.kind === 'limit' || err.kind === 'network';
   for (const t of [...new Set(tries)]) {
     try {
       const d = await omdb({ t, type: entry.movie ? 'movie' : 'series' });
-      if (d && d.imdbID) return d;
-    } catch (err) { if (err.kind === 'key' || err.kind === 'limit' || err.kind === 'network') throw err; }
+      if (d && d.imdbID && yearOk(d.Year)) return d;
+    } catch (err) { if (fatal(err)) throw err; }
+  }
+  // Exact title failed: search, and take a result from the right year.
+  for (const t of [...new Set(tries)].slice(0, 3)) {
+    try {
+      const r = await omdb({ s: t });
+      const hits = (r.Search || []).filter(x => /^tt\d+$/.test(x.imdbID) && (x.Type === 'series' || x.Type === 'movie') && yearOk(x.Year));
+      const hit = hits.find(x => x.Type === (entry.movie ? 'movie' : 'series')) || hits[0];
+      if (hit) return { imdbID: hit.imdbID };
+    } catch (err) { if (fatal(err)) throw err; }
   }
   return null;
 }
