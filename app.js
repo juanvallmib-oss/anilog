@@ -1078,10 +1078,12 @@ function drawDetail() {
     <section class="card" id="where" hidden></section>
     <section id="related" hidden></section>
     ${info.type === 'series' ? '<section id="eps"></section>' : ''}
-    <p class="foot">${detail.id.startsWith('al') ? `<a href="https://anilist.co/anime/${detail.id.slice(2)}" target="_blank" rel="noopener">View on AniList</a>` : `<a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a>`}</p>`;
+    <p class="foot">${detail.id.startsWith('al') ? `<a href="https://anilist.co/anime/${detail.id.slice(2)}" target="_blank" rel="noopener">View on AniList</a>` : `<a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a> · <button type="button" class="link wrongshow" id="wrongshow">Wrong show?</button>`}</p>`;
 
   loadAniDetails(detail.id, info);
   drawAirLine(info);
+  const ws = $('#wrongshow');
+  if (ws) ws.addEventListener('click', () => openWrongShow(detail.id, info));
   const pt = $('#plottext'), pm = $('#plotmore');
   if (pt && pt.scrollHeight > pt.clientHeight + 4) {
     pm.hidden = false;
@@ -1293,6 +1295,103 @@ function openSendSheet() {
     toast(`Sent to ${listNames(names)}`);
   });
   paint();
+}
+
+// "Wrong show?": the IMDb match is off. Pick the right one from AniList; taps and the
+// library entry then go to that AniList page from now on.
+function almapKeysFor(tt) {
+  const out = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(CACHE_PREFIX + 'almap2.') && localStorage.getItem(k) === tt) out.push(k);
+    }
+  } catch {}
+  return out;
+}
+
+const FORMAT_LABEL = { TV: 'TV', TV_SHORT: 'TV short', MOVIE: 'Movie', OVA: 'OVA', ONA: 'ONA', SPECIAL: 'Special', MUSIC: 'Music' };
+function openWrongShow(tt, info) {
+  const from = almapKeysFor(tt).map(k => Number(k.split('.').pop())).filter(Boolean);
+  const sheet = document.createElement('div');
+  sheet.className = 'sheetwrap';
+  sheet.innerHTML = `<div class="sheet" role="dialog" aria-label="Find the right show">
+    <div class="grab"></div>
+    <div class="lbl" style="margin-bottom:10px">Which show did you mean?</div>
+    <div class="searchbar flush"><input type="search" id="wsq" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search" value="${esc(info.title)}"></div>
+    <div class="wslist" id="wslist"><div class="loading">Searching…</div></div>
+  </div>`;
+  document.body.appendChild(sheet);
+  requestAnimationFrame(() => sheet.classList.add('in'));
+  const close = () => { sheet.classList.remove('in'); setTimeout(() => sheet.remove(), 220); };
+  sheet.addEventListener('click', e => { if (e.target === sheet) close(); });
+  const list = sheet.querySelector('#wslist'), q = sheet.querySelector('#wsq');
+  let seq = 0, timer = 0;
+  const run = async () => {
+    const my = ++seq, text = q.value.trim();
+    if (!text && !from.length) { list.innerHTML = ''; return; }
+    const F = 'id format seasonYear title { english romaji } coverImage { large }';
+    let data;
+    try {
+      data = await al(`query($s: String, $ids: [Int]) { ${text ? `p: Page(perPage: 8) { media(search: $s, type: ANIME) { ${F} } }` : ''} ${from.length ? `f: Page(perPage: 5) { media(id_in: $ids, type: ANIME) { ${F} } }` : ''} }`,
+        { s: text || null, ids: from.length ? from : null });
+    } catch (err) { if (my === seq) list.innerHTML = `<p class="sub bad">${esc(err.message)}</p>`; return; }
+    if (my !== seq) return;
+    const seen = new Set();
+    const ms = [...((data.f && data.f.media) || []), ...((data.p && data.p.media) || [])].filter(m => !seen.has(m.id) && seen.add(m.id));
+    list.innerHTML = ms.length ? ms.map(m => `<button type="button" class="wsrow" data-al="${m.id}">${posterHTML(m.coverImage && m.coverImage.large, '', alName(m))}
+      <span><span class="upttl">${esc(alName(m))}</span><span class="sub">${esc([m.seasonYear, FORMAT_LABEL[m.format] || ''].filter(Boolean).join(' · '))}</span></span></button>`).join('')
+      : '<p class="sub">Nothing found. Try another name.</p>';
+    list.querySelectorAll('[data-al]').forEach(b => b.addEventListener('click', () => { close(); fixWrongShow(tt, Number(b.dataset.al)); }));
+  };
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 300); });
+  run();
+}
+
+async function fixWrongShow(tt, alId) {
+  const nid = 'al' + alId;
+  try {
+    for (const k of almapKeysFor(tt)) localStorage.setItem(k, nid);
+    localStorage.setItem(CACHE_PREFIX + 'almap2.' + alId, nid);
+  } catch {}
+  const old = state.items[tt];
+  if (old) {
+    if (!state.items[nid]) {
+      let snap = {};
+      try { snap = snapshotFrom((await loadAniTitle(nid)).d); } catch {}
+      state.items[nid] = { ...old, ...snap, id: nid, imdbRating: 'N/A', updatedAt: Date.now() };
+    }
+    delete state.items[tt];
+    state.deleted[tt] = Date.now();
+    state.rank = state.rank.map(x => x === tt ? nid : x);
+    syncRank(state);
+    save();
+    toast('Fixed. Your library now uses the right show');
+  }
+  location.hash = '#/title/' + nid;
+}
+
+// Drop old saved pages so storage never fills up. Library shows keep theirs.
+function trimCache() {
+  const keep = new Set(Object.keys(state.items));
+  const now = Date.now(), MAX_AGE = 30 * 864e5, MAX_KEEP = 300;
+  const old = [], rest = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(CACHE_PREFIX)) continue;
+      const name = k.slice(CACHE_PREFIX.length);
+      if (name.startsWith('almap.')) { old.push(k); continue; } // replaced by almap2
+      if (/^(almap2|friend)\./.test(name)) continue;           // tiny, or needed for Friends
+      const id = name.replace(/^(al|aldetail|air)\./, '');
+      if (keep.has(id) && !name.startsWith('air.')) continue;
+      let t = 0;
+      try { t = Number((JSON.parse(localStorage.getItem(k)) || {}).t) || 0; } catch {}
+      (now - t > MAX_AGE ? old : rest).push({ k, t });
+    }
+    rest.sort((a, b) => b.t - a.t).slice(MAX_KEEP).forEach(e => old.push(e));
+    for (const e of old) { const k = typeof e === 'string' ? e : e.k; localStorage.removeItem(k); mem.delete(k.slice(CACHE_PREFIX.length)); }
+  } catch {}
 }
 
 const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -2997,6 +3096,8 @@ document.addEventListener('touchend', async () => {
 
 if (!location.hash) history.replaceState(null, '', '#/library');
 render();
+
+setTimeout(trimCache, 4000);
 
 // Ask the browser not to clear our data when space runs low.
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

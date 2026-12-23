@@ -621,3 +621,12 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 .uptick { flex: none; width: 34px; height: 34px; display: flex; align-items: center; justify-content: center; padding: 0; border: 1.5px solid var(--line, rgba(255,255,255,0.15)); border-radius: 50%; background: none; color: var(--muted); cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.15s; }
 .uptick svg { width: 16px; height: 16px; }
 .uptick.ok, .uptick:active { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+
+/* wrong show sheet */
+.foot .wrongshow { font-size: inherit; color: var(--muted); }
+.sheet .searchbar { margin: 0 0 10px; }
+.wslist { max-height: 52vh; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.wsrow { display: flex; align-items: center; gap: 12px; padding: 6px; border: 0; border-radius: 12px; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.wsrow:active { background: var(--raised); }
+.wsrow > span { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.wsrow .poster { width: 36px; height: 52px; border-radius: 6px; }
