@@ -1430,9 +1430,15 @@ function viewStats() {
     <p class="foot">Hours count episodes you tick and movies you mark Watched, using each show’s episode length.</p>`;
   // Make sure episode lengths and genres are known, then redraw once.
   const need = Object.values(state.items).filter(it => { if (it.status === 'plan') return false; const c = alCacheGet(it.id); return !(c && (c.m === null || (c.m && c.m.v === 2))); });
-  if (need.length && !viewStats.loading) {
+  // Look up missing shows at most once a minute. A big library can hit AniList's
+  // rate limit partway; redrawing and retrying right away made covers flicker.
+  if (need.length && !viewStats.loading && Date.now() - (viewStats.tried || 0) > 60000) {
     viewStats.loading = true;
-    matchLibrary(need).catch(() => {}).finally(() => { viewStats.loading = false; if (parseRoute().name === 'stats') viewStats(); });
+    viewStats.tried = Date.now();
+    matchLibrary(need).catch(() => {}).then(found => {
+      viewStats.loading = false;
+      if (found && Object.keys(found).length && parseRoute().name === 'stats') viewStats();
+    });
   }
 }
 
