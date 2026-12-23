@@ -1,5 +1,5 @@
 """One-off check: how does this Crunchyroll account switch profiles? Prints only shapes, counts and yes/no."""
-import base64, json, os, urllib.error, urllib.parse, uuid
+import base64, hashlib, json, os, urllib.error, urllib.parse, uuid
 import crsync as c
 
 
@@ -34,7 +34,7 @@ cl = claims(tok['access_token'])
 print('access token claim keys:', sorted(cl.keys()))
 cur = tok.get('profile_id') or cl.get('profile_id') or cl.get('pid')
 auth = {'Authorization': 'Bearer ' + tok['access_token']}
-want = os.environ.get('WANT', 'robert').lower()
+want = 'dfa9fbabd477a777'  # sha256 of the profile name, first 16 hex
 target = None
 for path in ('/accounts/v1/me/multiprofile', '/accounts/v1/me/profiles'):
     try:
@@ -48,8 +48,9 @@ for path in ('/accounts/v1/me/multiprofile', '/accounts/v1/me/profiles'):
         for i, p in enumerate(profs):
             name = str(p.get('profile_name') or p.get('username') or '').lower()
             pid = p.get('profile_id')
-            print(f'  profile {i}: is_current={pid == cur} is_primary={p.get("is_primary")} name_matches={want in name}')
-            if want in name: target = pid
+            hit = hashlib.sha256(name.encode()).hexdigest()[:16] == want
+            print(f'  profile {i}: is_current={pid == cur} is_primary={p.get("is_primary")} matches={hit}')
+            if hit: target = pid
     break
 print('found target profile:', bool(target))
 if target:
