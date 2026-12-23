@@ -1133,13 +1133,15 @@ async function matchLibrary(items) {
     chunk.forEach((it, k) => {
       vars['s' + k] = it.title;
       defs.push(`$s${k}: String`);
-      parts.push(`a${k}: Media(search: $s${k}, type: ANIME) { ${AL_FIELDS} recommendations(sort: RATING_DESC, perPage: 10) { nodes { rating mediaRecommendation { ${AL_FIELDS} isAdult } } } }`);
+      // Page(...) returns an empty list for an unknown title; Media(...) would fail the whole batch.
+      parts.push(`a${k}: Page(perPage: 1) { media(search: $s${k}, type: ANIME) { ${AL_FIELDS} recommendations(sort: RATING_DESC, perPage: 10) { nodes { rating mediaRecommendation { ${AL_FIELDS} isAdult } } } } }`);
     });
     let data;
     try { data = await al(`query(${defs.join(', ')}) { ${parts.join(' ')} }`, vars); }
     catch (err) { if (Object.keys(out).length) break; throw err; }
     chunk.forEach((it, k) => {
-      const m = data['a' + k] || null;
+      const pg = data['a' + k];
+      const m = (pg && pg.media && pg.media[0]) || null;
       const slim = m && {
         id: m.id, title: m.title, genres: m.genres || [],
         recs: ((m.recommendations && m.recommendations.nodes) || [])
