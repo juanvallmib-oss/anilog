@@ -738,7 +738,7 @@ function viewSearch() {
     timer = setTimeout(() => runSearch(q.value, 1), 400);
   });
   q.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { clearTimeout(timer); runSearch(q.value, 1); q.blur(); }
+    if (e.key === 'Enter') { clearTimeout(timer); rememberSearch(q.value); runSearch(q.value, 1); q.blur(); }
   });
   view.querySelectorAll('[data-type]').forEach(b => b.addEventListener('click', () => {
     search.type = b.dataset.type;
@@ -775,6 +775,16 @@ async function runSearch(raw, page) {
   renderResults();
 }
 
+// Recent searches, kept on this device only.
+const RECENT_KEY = 'anilog.recent';
+const recentSearches = () => { try { const r = JSON.parse(localStorage.getItem(RECENT_KEY)); return Array.isArray(r) ? r.filter(x => typeof x === 'string').slice(0, 8) : []; } catch { return []; } };
+function rememberSearch(q) {
+  q = String(q || '').trim();
+  if (q.length < 2) return;
+  const list = [q, ...recentSearches().filter(x => x.toLowerCase() !== q.toLowerCase())].slice(0, 8);
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch {}
+}
+
 function libraryMatch(m) {
   let tt = null;
   try { tt = localStorage.getItem(CACHE_PREFIX + 'almap.' + m.id); } catch {}
@@ -802,10 +812,23 @@ function renderResults() {
   } else if (s.q.length >= 2 && !s.error && s.page) {
     html += `<div class="empty"><p>No anime found for “${esc(s.q)}”. Try the English or Japanese title.</p></div>`;
   } else if (!s.q) {
-    html += `<p class="hint">Search anime by title. Results come from AniList.</p>`;
+    const recent = recentSearches();
+    html += recent.length
+      ? `<div class="recent"><div class="recenthead"><span class="lbl">Recent</span><button type="button" class="link" id="clearrecent">Clear</button></div>
+         <div class="chips flush">${recent.map(r => `<button type="button" data-recent="${esc(r)}">${esc(r)}</button>`).join('')}</div></div>`
+      : `<p class="hint">Search anime by title. Results come from AniList.</p>`;
   }
   box.innerHTML = html;
-  box.querySelectorAll('[data-q]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); openAniList(a); }));
+  box.querySelectorAll('[data-recent]').forEach(b => b.addEventListener('click', () => {
+    const q = $('#q'), qc = $('#qclear');
+    if (q) q.value = b.dataset.recent;
+    if (qc) qc.hidden = false;
+    rememberSearch(b.dataset.recent);
+    runSearch(b.dataset.recent, 1);
+  }));
+  const cr = $('#clearrecent');
+  if (cr) cr.addEventListener('click', () => { try { localStorage.removeItem(RECENT_KEY); } catch {} renderResults(); });
+  box.querySelectorAll('[data-q]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); rememberSearch(search.q); openAniList(a); }));
   const more = $('#loadmore');
   if (more) more.addEventListener('click', () => runSearch(s.q, s.page + 1));
 }

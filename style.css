@@ -461,3 +461,7 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 .relrow { margin: 0; padding: 0 16px 8px; }
 .relrow .mtile { width: 96px; }
 .relrow .tsub { font-size: 11px; }
+
+/* recent searches */
+.recent { margin: 6px 16px 0; }
+.recenthead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
