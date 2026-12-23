@@ -10,7 +10,7 @@ const STATUSES = [
   { key: 'watched', label: 'Watched' },
 ];
 const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Watched' };
-const TABS = { library: 'Library', rank: 'Ranking', discover: 'For You', friends: 'Friends', search: 'Search', settings: 'Settings' };
+const TABS = { library: 'Library', rank: 'Ranking', discover: 'For You', friends: 'Friends', settings: 'Settings' };
 
 const view = document.getElementById('view');
 const titleEl = document.getElementById('title');
@@ -427,6 +427,7 @@ function parseRoute() {
   const [name, arg] = location.hash.replace(/^#\/?/, '').split('/');
   if (name === 'title' && /^(tt|al)\d+$/.test(arg || '')) return { name: 'title', id: arg };
   if (name === 'stats') return { name: 'stats' };
+  if (name === 'search') return { name: 'library' };
   if (name === 'friends' && arg === 'add') return { name: 'friends', add: location.hash.split('/')[3] || '' };
   if (TABS[name]) return { name };
   return { name: 'library' };
@@ -452,7 +453,7 @@ function render() {
 
   if (r.name === 'title') { viewTitle(r.id, token); window.scrollTo(0, 0); return; }
   if (r.name === 'stats') { viewStats(); window.scrollTo(0, 0); return; }
-  ({ library: viewLibrary, rank: viewRank, discover: viewDiscover, friends: viewFriends, search: viewSearch, settings: viewSettings })[r.name](r);
+  ({ library: viewLibrary, rank: viewRank, discover: viewDiscover, friends: viewFriends, settings: viewSettings })[r.name](r);
   window.scrollTo(0, scrollPos[key] || 0);
 }
 
@@ -470,7 +471,6 @@ function keyNeeded() {
 
 let libFilter = 'all';
 let libSort = 'added';
-let libQuery = '';
 let libGenre = '';
 const yearOf = i => { const m = /\d{4}/.exec(i.year || ''); return m ? Number(m[0]) : null; };
 const genresOf = id => { const c = alCacheGet(id); return (c && c.m && c.m.genres) || []; };
@@ -513,14 +513,15 @@ function viewLibrary() {
   const genres = [...new Set(items.flatMap(i => genresOf(i.id)))].sort();
   if (libGenre && !genres.includes(libGenre)) libGenre = '';
 
+  view.innerHTML = `${searchBarHTML()}<div id="libbody"></div>`;
+  const body = $('#libbody');
+  mountSearch();
   if (!items.length) {
-    view.innerHTML = `<div class="seg">${filters.map(([k, l]) => `<button type="button" class="${k === 'all' ? 'on' : ''}">${l} <span class="count">0</span></button>`).join('')}</div>
-      <div class="empty"><p>Your library is empty. Search for an anime to add it, or import your list in Settings.</p><a class="btn" href="#/search">Search</a></div>`;
+    body.innerHTML = `<div class="empty"><p>Your library is empty. Search for an anime above to add it, or import your list in Settings.</p></div>`;
     return;
   }
-  view.innerHTML = `
+  body.innerHTML = `
     ${statsStrip()}
-    <div class="searchbar"><input id="libq" type="search" placeholder="Search your library" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" value="${esc(libQuery)}"><button type="button" id="libqclear" class="qclear" aria-label="Clear"${libQuery ? '' : ' hidden'}>&times;</button></div>
     <div class="seg">${filters.map(([k, l]) => `<button type="button" data-filter="${k}" class="${k === libFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
     <div class="toolbar"><span class="sub" id="libcount"></span>
       <span class="selects">
@@ -530,9 +531,7 @@ function viewLibrary() {
     <div id="libgrid"></div>`;
 
   const drawGrid = () => {
-    const q = normTitle(libQuery);
     let list = libFilter === 'all' ? items : items.filter(i => i.status === libFilter);
-    if (q) list = list.filter(i => normTitle(i.title).includes(q));
     if (libGenre) list = list.filter(i => genresOf(i.id).includes(libGenre));
     list = sortItems(list, libSort);
     $('#libcount').textContent = `${list.length} title${list.length === 1 ? '' : 's'}`;
@@ -541,16 +540,13 @@ function viewLibrary() {
       sub: libSort === 'year' ? i.year : libFilter === 'all' ? STATUS_LABEL[i.status] : i.year,
       tl: num(i.imdbRating) != null ? `<span class="pill ${rClass(num(i.imdbRating))}">${fmt(num(i.imdbRating))}</span>` : '',
       tr: i.myRating != null ? `<span class="you">★ ${i.myRating}</span>` : '',
-    })).join('')}</div>` : `<div class="empty"><p>${q || libGenre ? 'Nothing matches.' : 'Nothing in this list yet.'}</p></div>`;
+    })).join('')}</div>` : `<div class="empty"><p>${libGenre ? 'Nothing matches.' : 'Nothing in this list yet.'}</p></div>`;
   };
   drawGrid();
 
-  const q = $('#libq'), qc = $('#libqclear');
-  q.addEventListener('input', () => { libQuery = q.value; qc.hidden = !q.value; drawGrid(); });
-  qc.addEventListener('click', () => { libQuery = ''; q.value = ''; qc.hidden = true; drawGrid(); q.focus(); });
-  view.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {
+  body.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {
     libFilter = b.dataset.filter;
-    view.querySelectorAll('[data-filter]').forEach(x => x.classList.toggle('on', x === b));
+    body.querySelectorAll('[data-filter]').forEach(x => x.classList.toggle('on', x === b));
     drawGrid();
   }));
   $('#libsort').addEventListener('change', e => { libSort = e.target.value; drawGrid(); });
@@ -723,13 +719,24 @@ function enableDrag(list) {
 const search = { q: '', type: '', results: [], total: 0, page: 0, error: '', loading: false, seq: 0 };
 let pendingQuery = null;
 
-function viewSearch() {
+function searchBarHTML() {
   const types = [['', 'All'], ['series', 'Series'], ['movie', 'Movies']];
-  view.innerHTML = `
+  return `
     <div class="searchbar"><input id="q" type="search" placeholder="Search anime, e.g. Frieren" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" value="${esc(search.q)}"><button type="button" id="qclear" class="qclear" aria-label="Clear search"${search.q ? '' : ' hidden'}>&times;</button></div>
-    <div class="seg" id="stype">${types.map(([k, l]) => `<button type="button" data-type="${k}" class="${k === search.type ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div id="sres"></div>`;
-
+    <div id="searchpane"><div class="seg" id="stype">${types.map(([k, l]) => `<button type="button" data-type="${k}" class="${k === search.type ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div id="sres"></div></div>`;
+}
+// While there's text in the bar, results replace the library; empty bar = library.
+function syncSearchPane() {
+  const q = $('#q'), pane = $('#searchpane'), body = $('#libbody');
+  if (!q || !pane) return;
+  const searching = q.value.trim().length > 0;
+  const focusedEmpty = !searching && document.activeElement === q && recentSearches().length;
+  pane.hidden = !searching && !focusedEmpty;
+  $('#stype').hidden = !searching;
+  if (body) body.hidden = searching;
+}
+function mountSearch() {
   const q = $('#q');
   const clear = $('#qclear');
   let timer;
@@ -738,13 +745,17 @@ function viewSearch() {
     q.value = '';
     clear.hidden = true;
     runSearch('', 1);
-    q.focus();
+    syncSearchPane();
   });
   q.addEventListener('input', () => {
     clear.hidden = !q.value;
     clearTimeout(timer);
+    syncSearchPane();
     timer = setTimeout(() => runSearch(q.value, 1), 400);
   });
+  q.addEventListener('focus', syncSearchPane);
+  // Delay so a tap on a recent search lands before the list hides.
+  q.addEventListener('blur', () => setTimeout(syncSearchPane, 250));
   q.addEventListener('keydown', e => {
     if (e.key === 'Enter') { clearTimeout(timer); rememberSearch(q.value); runSearch(q.value, 1); q.blur(); }
   });
@@ -755,7 +766,8 @@ function viewSearch() {
     runSearch(q.value, 1);
   }));
   renderResults();
-  if (pendingQuery) { const pq = pendingQuery; pendingQuery = null; runSearch(pq, 1); }
+  syncSearchPane();
+  if (pendingQuery) { const pq = pendingQuery; pendingQuery = null; q.value = pq; clear.hidden = false; syncSearchPane(); runSearch(pq, 1); }
 }
 
 async function runSearch(raw, page) {
@@ -824,7 +836,7 @@ function renderResults() {
     html += recent.length
       ? `<div class="recent"><div class="recenthead"><span class="lbl">Recent</span><button type="button" class="link" id="clearrecent">Clear</button></div>
          <div class="chips flush">${recent.map(r => `<button type="button" data-recent="${esc(r)}">${esc(r)}</button>`).join('')}</div></div>`
-      : `<p class="hint">Search anime by title. Results come from AniList.</p>`;
+      : '';
   }
   box.innerHTML = html;
   box.querySelectorAll('[data-recent]').forEach(b => b.addEventListener('click', () => {
@@ -832,6 +844,7 @@ function renderResults() {
     if (q) q.value = b.dataset.recent;
     if (qc) qc.hidden = false;
     rememberSearch(b.dataset.recent);
+    syncSearchPane();
     runSearch(b.dataset.recent, 1);
   }));
   const cr = $('#clearrecent');
@@ -1024,13 +1037,18 @@ function drawDetail() {
     <section class="card" id="controls"></section>
     <section class="card" id="friendseen" hidden></section>
     <section class="card" id="recbox"></section>
-    ${ok(info.plot) ? `<section class="card plot"><p>${esc(info.plot)}</p></section>` : ''}
+    ${ok(info.plot) ? `<section class="card plot"><p id="plottext">${esc(info.plot)}</p><button type="button" class="link plotmore" id="plotmore" hidden>More</button></section>` : ''}
     <section class="card" id="where" hidden></section>
     <section id="related" hidden></section>
     ${info.type === 'series' ? '<section id="eps"></section>' : ''}
     <p class="foot">${detail.id.startsWith('al') ? `<a href="https://anilist.co/anime/${detail.id.slice(2)}" target="_blank" rel="noopener">View on AniList</a>` : `<a href="https://www.imdb.com/title/${detail.id}/" target="_blank" rel="noopener">View on IMDb</a>`}</p>`;
 
   loadAniDetails(detail.id, info);
+  const pt = $('#plottext'), pm = $('#plotmore');
+  if (pt && pt.scrollHeight > pt.clientHeight + 4) {
+    pm.hidden = false;
+    pm.addEventListener('click', () => { const open = pt.classList.toggle('open'); pm.textContent = open ? 'Less' : 'More'; });
+  }
   const controls = $('#controls');
   controls.addEventListener('click', e => {
     const id = detail.id;
@@ -1722,7 +1740,7 @@ const hiddenCount = () => Object.values(state.hidden).filter(h => h.on).length;
 function alTile(m, sub, opts = {}) {
   const hide = opts.hide !== false;
   const sc = m.averageScore ? m.averageScore / 10 : null;
-  return `<a class="tile" href="#/search" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}" data-year="${m.seasonYear || ''}">
+  return `<a class="tile" href="#/library" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}" data-year="${m.seasonYear || ''}">
     <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></span>` : ''}${hide ? `<button type="button" class="hidebtn" data-hide="${m.id}" data-title="${esc(alName(m))}" aria-label="Not interested">&times;</button>` : ''}${opts.tr ? `<span class="tr">${opts.tr}</span>` : ''}</div>
     <div class="tname">${esc(alName(m))}</div>
     <div class="tsub">${esc(sub)}</div>
@@ -1779,7 +1797,7 @@ function pickHTML() {
   else if (pickNew === false) result = '<p class="sub">Couldn’t find anything new that matches. Try another genre.</p>';
   else if (pickNew) {
     const m = pickNew, sc = m.averageScore ? m.averageScore / 10 : null;
-    result = `<a class="pickres" href="#/search" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}" data-year="${m.seasonYear || ''}">
+    result = `<a class="pickres" href="#/library" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}" data-year="${m.seasonYear || ''}">
       ${posterHTML(m.coverImage && m.coverImage.large, 'big', alName(m))}<div><div class="name">${esc(alName(m))}</div>
       <div class="sub">${esc([m.seasonYear, m.format === 'MOVIE' ? 'Movie' : 'Series'].filter(Boolean).join(' · '))}</div>
       <div class="sub">${esc((m.genres || []).slice(0, 3).join(' · '))}</div>
@@ -2234,7 +2252,7 @@ function drawAniDetails(id, x) {
   if (rel) {
     if (!x.related.length) { rel.hidden = true; return; }
     rel.hidden = false;
-    rel.innerHTML = `<h2 class="sec">Related</h2><div class="mini relrow">${x.related.map(r => `<a class="mtile" href="#/search" data-q="${esc(r.name)}" data-al="${r.id}" data-en="${esc(r.en)}" data-ro="${esc(r.ro)}" data-movie="${r.format === 'MOVIE' ? 1 : ''}">
+    rel.innerHTML = `<h2 class="sec">Related</h2><div class="mini relrow">${x.related.map(r => `<a class="mtile" href="#/library" data-q="${esc(r.name)}" data-al="${r.id}" data-en="${esc(r.en)}" data-ro="${esc(r.ro)}" data-movie="${r.format === 'MOVIE' ? 1 : ''}">
       <div class="tposter">${posterHTML(r.cover, 'fill', r.name)}</div><div class="tname">${esc(r.name)}</div><div class="tsub">${esc(r.label)}</div></a>`).join('')}</div>`;
     rel.querySelectorAll('[data-q]').forEach(a => a.addEventListener('click', e => { e.preventDefault(); openAniList(a); }));
   }
@@ -2535,7 +2553,7 @@ async function syncNow({ manual = false } = {}) {
     if (before !== JSON.stringify([state.items, state.rank, state.hidden])) {
       const r = parseRoute();
       const typing = document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
-      if (r.name === 'library' || r.name === 'rank' || r.name === 'discover' || (r.name === 'settings' && !typing)) render();
+      if (((r.name === 'library' || r.name === 'settings') && !typing) || r.name === 'rank' || r.name === 'discover') render();
     }
     if (manual) toast('Synced');
   } catch (err) {

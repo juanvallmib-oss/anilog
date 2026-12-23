@@ -536,3 +536,9 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 @keyframes drift1 { 0%, 100% { transform: translate(0, 0); } 33% { transform: translate(-4px, 5px); } 66% { transform: translate(5px, -4px); } }
 @keyframes drift2 { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(-6px, -5px); } }
 @media (prefers-reduced-motion: reduce) { .fnbubble { animation: none !important; } }
+
+/* folded bios */
+#plottext { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+#plottext.open { display: block; -webkit-line-clamp: unset; }
+.plotmore { margin-top: 6px; padding: 0; }
+#searchpane[hidden], #libbody[hidden], #stype[hidden] { display: none; }
