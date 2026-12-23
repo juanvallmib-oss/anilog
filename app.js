@@ -1771,6 +1771,14 @@ function viewSettings() {
     </section>
 
     <section class="card">
+      <h3>Crunchyroll</h3>
+      <p class="sub">On your computer, click the Crunchyroll Study extension in Chrome, then <strong>Copy watch history</strong>. Paste it here: Mac and iPhone share copy and paste. Shows get added and the episodes you finished get ticked. Run it again any time to catch up.</p>
+      <div class="btnrow"><button type="button" class="btn" id="crpaste">Paste from Crunchyroll</button><label class="btn ghost filelabel">Choose file<input type="file" id="crfile" accept=".json,application/json"></label></div>
+      <div id="crbox"></div>
+      <div id="crlog"></div>
+    </section>
+
+    <section class="card">
       <h3>Backup</h3>
       <p class="sub">${syncCfg.token ? 'Your library also syncs to GitHub. You can still export a file copy.' : 'Your library is stored on this device only. Export a backup now and then so you don’t lose it, or turn on GitHub sync above.'}</p>
       <div class="btnrow">
@@ -1858,6 +1866,20 @@ function viewSettings() {
   if (uh) confirmTap(uh, 'Tap again to confirm', () => { const now = Date.now(); for (const h of Object.values(state.hidden)) if (h.on) { h.on = false; h.t = now; } save(); toast('Hidden shows are back'); viewSettings(); });
   $('#alimport').addEventListener('click', () => importAniList($('#aluser').value.trim()));
   $('#malfile').addEventListener('change', importMalFile);
+  $('#crpaste').addEventListener('click', async () => {
+    let text = '';
+    try { text = await navigator.clipboard.readText(); } catch {}
+    if (text && /anilog-cr/.test(text)) return importCrunchyroll(text);
+    // No clipboard access: paste by hand.
+    $('#crbox').innerHTML = `<textarea id="crtext" class="crtext" placeholder="Paste here"></textarea><div class="btnrow"><button type="button" class="btn" id="crgo">Import</button></div>`;
+    $('#crtext').focus();
+    $('#crgo').addEventListener('click', () => importCrunchyroll($('#crtext').value));
+  });
+  $('#crfile').addEventListener('change', async e => {
+    const f = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (f) importCrunchyroll(await f.text());
+  });
   $('#export').addEventListener('click', exportBackup);
   $('#file').addEventListener('change', onImportFile);
   confirmTap($('#clearcache'), 'Tap again to clear', () => {
@@ -3055,6 +3077,70 @@ async function loadAniDetails(id, info) {
 /* ---------------- Import from AniList / MyAnimeList ---------------- */
 
 let importing = false;
+// Crunchyroll watch history (copied by the browser extension): find each show,
+// add it as Watching, and tick finished episodes with the date you watched them.
+let crImporting = false;
+async function importCrunchyroll(text) {
+  const log = (h, c = 'sub') => { const el = $('#crlog'); if (el) el.innerHTML = `<p class="${c}" style="margin-top:12px">${h}</p>`; };
+  let data;
+  try { data = JSON.parse(String(text).trim()); } catch {}
+  if (!data || data.app !== 'anilog-cr' || !Array.isArray(data.s)) return log('That isn’t Crunchyroll history from the extension. Click <strong>Copy watch history</strong> again and paste.', 'sub bad');
+  if (crImporting) return;
+  crImporting = true;
+  const box = $('#crbox'); if (box) box.innerHTML = '';
+  let map = {};
+  try { map = JSON.parse(localStorage.getItem('anilog.crmap')) || {}; } catch {}
+  const byName = new Map(Object.values(state.items).filter(i => !isManga(i)).map(i => [normTitle(i.title), i.id]));
+  let added = 0, ticked = 0, missed = [], stopped = '';
+  const series = data.s.filter(g => g && typeof g.t === 'string' && Array.isArray(g.e)).slice(0, 500);
+  for (let i = 0; i < series.length; i++) {
+    const g = series[i];
+    log(`Matching ${i + 1} of ${series.length}: ${esc(g.t)}…`);
+    let id = map[g.t] && state.items[map[g.t]] ? map[g.t] : byName.get(normTitle(g.t)) || null;
+    try {
+      if (!id) {
+        let snap = null;
+        if (state.apiKey) {
+          const d = await findOnImdb({ titles: [g.t, ...(g.st || [])].filter(Boolean).slice(0, 3), movie: false });
+          if (d && d.imdbID) { id = d.imdbID; snap = d.Title ? d : (await loadTitle(id)).d; }
+        }
+        if (!id) {
+          // Exact name first, else the most popular of the top matches (skips shorts and specials).
+          const r = await al(`query($s: String) { Page(perPage: 6) { media(search: $s, type: ANIME, format_in: [TV, TV_SHORT, ONA, OVA]) { id popularity title { english romaji } } } }`, { s: g.t });
+          const list = r.Page.media, want = normTitle(g.t);
+          const m = list.find(x => normTitle(x.title.english) === want || normTitle(x.title.romaji) === want)
+            || list.slice().sort((a, b) => (b.popularity || 0) - (a.popularity || 0))[0];
+          if (m) { id = 'al' + m.id; snap = (await loadAniTitle(id)).d; }
+        }
+        if (id && !state.items[id] && snap) {
+          state.items[id] = { id, ...snapshotFrom(snap), status: 'watching', myRating: null, addedAt: Date.now(), importedAt: Date.now(), eps: {} };
+          added++;
+        }
+      }
+    } catch (err) {
+      if (err.kind === 'key' || err.kind === 'limit' || err.kind === 'network') { stopped = err.message; break; }
+    }
+    const it = id && state.items[id];
+    if (!it) { missed.push(g.t); continue; }
+    map[g.t] = id;
+    if (it.status === 'plan') it.status = 'watching';
+    for (const [sn, ep, at, done] of g.e) {
+      if (!done || !Number.isInteger(ep) || ep < 1) continue;
+      const k = `${Number.isInteger(sn) && sn > 0 ? sn : 1}x${ep}`;
+      if (!it.eps[k]) { it.eps[k] = at > 1e9 ? at * 1000 : Date.now(); ticked++; }
+    }
+  }
+  try { localStorage.setItem('anilog.crmap', JSON.stringify(map)); } catch {}
+  syncRank(state);
+  save();
+  crImporting = false;
+  log(`Added <strong>${added}</strong> show${added === 1 ? '' : 's'} and ticked <strong>${ticked}</strong> episode${ticked === 1 ? '' : 's'}.`
+    + (stopped ? ` Stopped early: ${esc(stopped)} Paste again later for the rest.` : '')
+    + (missed.length ? `<br>Couldn’t find (${missed.length}): ${missed.slice(0, 20).map(esc).join(', ')}${missed.length > 20 ? '…' : ''}.` : ''),
+    stopped ? 'sub bad' : 'sub ok');
+  if (added || ticked) toast(`Crunchyroll: ${added} shows, ${ticked} episodes`);
+}
+
 function importLog(html, cls = 'sub') {
   const el = $('#importlog');
   if (el) el.innerHTML = `<p class="${cls}" style="margin-top:12px">${html}</p>`;
