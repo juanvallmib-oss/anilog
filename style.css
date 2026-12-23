@@ -542,3 +542,10 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 #plottext.open { display: block; -webkit-line-clamp: unset; }
 .plotmore { margin-top: 6px; padding: 0; }
 #searchpane[hidden], #libbody[hidden], #stype[hidden] { display: none; }
+
+/* friend page */
+.fopen { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; color: inherit; text-decoration: none; }
+.fopen .chev { color: var(--muted); font-weight: 400; }
+.fpagestats { margin: 0 16px 12px; }
+.btnrow a.btn { text-decoration: none; }
+.tile .tl .rk { position: static; }

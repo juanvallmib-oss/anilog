@@ -428,6 +428,7 @@ function parseRoute() {
   if (name === 'title' && /^(tt|al)\d+$/.test(arg || '')) return { name: 'title', id: arg };
   if (name === 'stats') return { name: 'stats' };
   if (name === 'search') return { name: 'library' };
+  if (name === 'friend' && /^[0-9a-f]{20,40}$/i.test(arg || '')) return { name: 'friend', code: arg };
   if (name === 'friends' && arg === 'add') return { name: 'friends', add: location.hash.split('/')[3] || '' };
   if (TABS[name]) return { name };
   return { name: 'library' };
@@ -435,9 +436,9 @@ function parseRoute() {
 
 function render() {
   const r = parseRoute();
-  const key = r.name === 'title' ? 'title/' + r.id : r.name;
+  const key = r.name === 'title' ? 'title/' + r.id : r.name === 'friend' ? 'friend/' + r.code : r.name;
   if (currentKey && currentKey !== key) scrollPos[currentKey] = window.scrollY;
-  const sub = r.name === 'title' || r.name === 'stats';
+  const sub = r.name === 'title' || r.name === 'stats' || r.name === 'friend';
   if (sub) {
     if (currentKey !== key) cameFromTab = currentKey !== null && !currentKey.startsWith('title/');
   } else {
@@ -449,10 +450,11 @@ function render() {
   const activeTab = sub ? lastTab : r.name;
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === activeTab));
   backBtn.hidden = !sub;
-  titleEl.textContent = r.name === 'title' ? '' : r.name === 'stats' ? 'Your stats' : TABS[r.name];
+  titleEl.textContent = r.name === 'title' ? '' : r.name === 'stats' ? 'Your stats' : r.name === 'friend' ? '' : TABS[r.name];
 
   if (r.name === 'title') { viewTitle(r.id, token); window.scrollTo(0, 0); return; }
   if (r.name === 'stats') { viewStats(); window.scrollTo(0, 0); return; }
+  if (r.name === 'friend') { viewFriendPage(r.code); window.scrollTo(0, 0); return; }
   ({ library: viewLibrary, rank: viewRank, discover: viewDiscover, friends: viewFriends, settings: viewSettings })[r.name](r);
   window.scrollTo(0, scrollPos[key] || 0);
 }
@@ -1961,7 +1963,7 @@ function profileOf(s) {
   const st = computeStats(s);
   const stats = { week: Math.round(st.week), month: Math.round(st.month), year: Math.round(st.year), streak: st.streak, genres: st.genres };
   const SC = { watched: 'w', watching: 'a', plan: 'p' };
-  const lib = Object.values(s.items).map(it => [it.id, SC[it.status] || 'p', it.myRating == null ? 0 : it.myRating, it.title.slice(0, 80), it.note || '']);
+  const lib = Object.values(s.items).map(it => [it.id, SC[it.status] || 'p', it.myRating == null ? 0 : it.myRating, it.title.slice(0, 80), it.note || '', it.poster || '']);
   return { app: 'anilog-profile', version: 1, name: s.name || syncCfg.login || 'AniLog user', top5, watching, activity, recs, stats, lib,
     watchedCount: Object.values(s.items).filter(i => i.status === 'watched').length };
 }
@@ -2024,7 +2026,7 @@ async function fetchFriend(code) {
     genres: (Array.isArray(ps.genres) ? ps.genres : []).filter(g => typeof g === 'string').slice(0, 3) } : null;
   const LS = { w: 'watched', a: 'watching', p: 'plan' };
   const lib = (Array.isArray(p.lib) ? p.lib : []).filter(e => Array.isArray(e) && /^(tt|al)\d+$/.test(e[0]) && LS[e[1]]).slice(0, 5000)
-    .map(e => ({ id: e[0], status: LS[e[1]], rating: Number.isInteger(e[2]) && e[2] >= 1 && e[2] <= 10 ? e[2] : null, title: String(e[3] || ''), note: String(e[4] || '').slice(0, NOTE_MAX) }));
+    .map(e => ({ id: e[0], status: LS[e[1]], rating: Number.isInteger(e[2]) && e[2] >= 1 && e[2] <= 10 ? e[2] : null, title: String(e[3] || ''), note: String(e[4] || '').slice(0, NOTE_MAX), poster: cleanPoster(e[5]) }));
   return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching), activity, recs, stats, lib,
     watchedCount: Number(p.watchedCount) || 0, updatedAt: Number(p.updatedAt) || 0 };
 }
@@ -2047,6 +2049,7 @@ async function loadFriend(code, force = false) {
   }
   drawFriends();
   if (parseRoute().name === 'title') drawFriendsSeen();
+  if (parseRoute().name === 'friend' && parseRoute().code === code) drawFriendPage(code);
 }
 
 function codeFrom(text) {
@@ -2076,6 +2079,39 @@ function shareLink() {
   return location.origin + location.pathname + '#/friends/add/' + syncCfg.profileId;
 }
 
+let friendFilter = 'watched';
+function viewFriendPage(code) {
+  if (!state.friends.some(f => f.code === code)) { view.innerHTML = '<div class="empty"><p>That person isn’t in your friends.</p></div>'; return; }
+  friendFilter = 'watched';
+  drawFriendPage(code);
+  loadFriend(code);
+}
+function drawFriendPage(code) {
+  const f = state.friends.find(x => x.code === code);
+  if (!f) return;
+  const p = friendProfile(code);
+  const name = (p && p.name) || f.name || 'Friend';
+  titleEl.textContent = name;
+  if (!p) { view.innerHTML = '<div class="loading">Loading…</div>'; return; }
+  if (!Array.isArray(p.lib)) { view.innerHTML = `<div class="empty"><p>${esc(name)}’s full list shows up once they open the updated app.</p></div>`; return; }
+  const counts = { watched: 0, watching: 0, plan: 0 };
+  p.lib.forEach(e => counts[e.status]++);
+  const filters = [['watched', 'Watched'], ['watching', 'Watching'], ['plan', 'Plan']];
+  const rankOf = new Map((p.top5 || []).map((c, i) => [c.id, i + 1]));
+  const list = p.lib.filter(e => e.status === friendFilter)
+    .sort((a, b) => (b.rating || 0) - (a.rating || 0) || a.title.localeCompare(b.title));
+  const mine = id => state.items[id];
+  view.innerHTML = `
+    ${p.stats ? `<p class="sub fpagestats">${fmtHours(p.stats.week)} this week · ${p.stats.streak}-day streak${p.stats.genres.length ? ' · loves ' + esc(p.stats.genres.join(', ')) : ''}</p>` : ''}
+    <div class="seg">${filters.map(([k, l]) => `<button type="button" data-ff="${k}" class="${k === friendFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
+    ${list.length ? `<div class="grid">${list.map(e => tileHTML(`#/title/${e.id}`, {
+      poster: e.poster, title: e.title,
+      sub: e.note ? `“${e.note}”` : mine(e.id) ? `You: ${STATUS_LABEL[mine(e.id).status]}` : '',
+      tl: rankOf.has(e.id) ? `<span class="rk">${rankOf.get(e.id)}</span>` : '',
+      tr: e.rating ? `<span class="you">★ ${e.rating}</span>` : '',
+    })).join('')}</div>` : `<div class="empty"><p>Nothing here yet.</p></div>`}`;
+  view.querySelectorAll('[data-ff]').forEach(b => b.addEventListener('click', () => { friendFilter = b.dataset.ff; drawFriendPage(code); }));
+}
 function miniRow(list, ranked) {
   return `<div class="mini">${list.map((c, i) => `<a class="mtile" href="#/title/${c.id}">
     <div class="tposter">${posterHTML(c.poster, 'fill', c.title)}${ranked ? `<span class="rk">${i + 1}</span>` : ''}${c.myRating != null ? `<span class="tr"><span class="you">★ ${c.myRating}</span></span>` : ''}</div>
@@ -2106,10 +2142,10 @@ function drawFriends() {
   const cards = state.friends.map(f => {
     const d = friendData.get(f.code) || {};
     const p = d.p;
-    const head = `<div class="fhead"><div class="avatar" style="--h:${hue(f.code)}">${initials(p ? p.name : f.name) || '?'}</div>
-      <div class="meta"><div class="name">${esc(p ? p.name : f.name || 'Friend')}</div>
+    const head = `<div class="fhead"><a class="fopen" href="#/friend/${f.code}"><div class="avatar" style="--h:${hue(f.code)}">${initials(p ? p.name : f.name) || '?'}</div>
+      <div class="meta"><div class="name">${esc(p ? p.name : f.name || 'Friend')} <span class="chev">›</span></div>
       <div class="sub">${p ? `${p.watchedCount} watched${p.updatedAt ? ' · updated ' + ago(p.updatedAt) : ''}` : d.err ? '' : 'Loading…'}</div>
-      ${p && p.stats ? `<div class="sub fstats">${fmtHours(p.stats.week)} this week · ${p.stats.streak}-day streak${p.stats.genres.length ? ' · loves ' + esc(p.stats.genres.join(', ')) : ''}</div>` : ''}</div>
+      ${p && p.stats ? `<div class="sub fstats">${fmtHours(p.stats.week)} this week · ${p.stats.streak}-day streak${p.stats.genres.length ? ' · loves ' + esc(p.stats.genres.join(', ')) : ''}</div>` : ''}</div></a>
       <button type="button" class="link danger" data-unfriend="${f.code}">Remove</button></div>`;
     const err = d.err ? `<p class="sub bad">${esc(d.err)}${p ? ' Showing the last saved copy.' : ''}</p>` : '';
     const body = p ? `
@@ -2118,7 +2154,7 @@ function drawFriends() {
       <div class="lbl fl">Watching now</div>
       ${p.watching.length ? miniRow(p.watching, false) : '<p class="sub">Not watching anything right now.</p>'}` : '';
     const cmp = p && compareOpen.has(f.code) ? compareHTML(p) : '';
-    const cmpBtn = p ? `<div class="btnrow"><button type="button" class="btn ghost small" data-compare="${f.code}">${compareOpen.has(f.code) ? 'Hide comparison' : 'Compare top 5s'}</button></div>` : '';
+    const cmpBtn = p ? `<div class="btnrow"><a class="btn small" href="#/friend/${f.code}">${p.lib ? `See all ${p.lib.length} shows` : 'See their list'}</a><button type="button" class="btn ghost small" data-compare="${f.code}">${compareOpen.has(f.code) ? 'Hide comparison' : 'Compare top 5s'}</button></div>` : '';
     return `<section class="card friend">${head}${err}${body}${cmpBtn}${cmp}</section>`;
   }).join('');
 
