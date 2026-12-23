@@ -18,6 +18,8 @@ try { MIN = localStorage.getItem(MIN_KEY) === '1'; } catch {}
 document.documentElement.classList.toggle('min', MIN);
 const MANGA_LABEL = { plan: 'Plan to read', watching: 'Reading', watched: 'Read' };
 const isManga = it => !!it && it.type === 'manga';
+// A manga's chapter count: AniList's (finished series), else the latest chapter you set.
+const chTotalOf = it => (it && (it.chTotal || it.chMax)) || 0;
 const stLabel = (it, st = it && it.status) => (isManga(it) ? MANGA_LABEL : STATUS_LABEL)[st];
 const TABS = { library: 'Library', rank: 'Ranking', discover: 'For You', friends: 'Friends', settings: 'Settings' };
 
@@ -207,6 +209,8 @@ function normalizeState(s) {
         eps,
       };
       if (Number.isInteger(it.ch) && it.ch > 0) out.items[id].ch = Math.min(it.ch, 99999);
+      // chTotal: chapter count from AniList (finished manga). chMax: latest chapter you set yourself (still coming out).
+      for (const f of ['chTotal', 'chMax']) if (Number.isInteger(it[f]) && it[f] > 0) out.items[id][f] = Math.min(it[f], 99999);
       // chd: chapters read per day ("2026-12-24": 5), for manga stats.
       if (it.chd && typeof it.chd === 'object') {
         const chd = {};
@@ -292,7 +296,7 @@ function backupRead() {
    items leave a dated marker, and the ranking order has its own date. Sync
    uses these to merge two devices without losing either side's edits. */
 const NOTE_MAX = 60;
-const itemBody = it => JSON.stringify([it.status, it.myRating, it.eps, it.addedAt, it.note || '', it.ch || 0, it.chd || null]);
+const itemBody = it => JSON.stringify([it.status, it.myRating, it.eps, it.addedAt, it.note || '', it.ch || 0, it.chd || null, it.chMax || 0]);
 function snapOf(s) {
   const body = {}, at = {};
   for (const [id, it] of Object.entries(s.items)) { body[id] = itemBody(it); at[id] = it.updatedAt; }
@@ -590,7 +594,9 @@ function viewLibrary() {
     list = sortItems(list, libSort);
     $('#libgrid').innerHTML = list.length ? `<div class="grid">${list.map(i => tileHTML(`#/title/${i.id}`, {
       poster: i.poster, title: i.title,
-      sub: [libSort === 'year' ? i.year : libFilter === 'all' ? stLabel(i) : i.year, MIN && i.myRating != null ? '★ ' + i.myRating : ''].filter(Boolean).join(' · '),
+      sub: [libSort === 'year' ? i.year : libFilter === 'all' ? stLabel(i) : i.year,
+        isManga(i) && i.status === 'watching' && i.ch ? (chTotalOf(i) ? `${Math.max(0, chTotalOf(i) - i.ch)} left` : `Ch ${i.ch}`) : '',
+        MIN && i.myRating != null ? '★ ' + i.myRating : ''].filter(Boolean).join(' · '),
       tl: MIN ? '' : num(i.imdbRating) != null ? `<span class="pill ${rClass(num(i.imdbRating))}">${fmt(num(i.imdbRating))}</span>` : '',
       tr: !MIN && i.myRating != null ? `<span class="you">★ ${i.myRating}</span>` : '',
     })).join('')}</div>` : `<div class="empty"><p>${libGenre ? 'Nothing matches.' : manga && !items.length ? 'No manga yet. Search above to add some.' : 'Nothing in this list yet.'}</p></div>`;
@@ -944,6 +950,7 @@ function snapshotFrom(d) {
     poster: cleanPoster(d.Poster),
     type: d.Type === 'movie' || d.Type === 'manga' ? d.Type : 'series',
     imdbRating: d.imdbRating || 'N/A',
+    ...(d.Type === 'manga' && d.chapters ? { chTotal: d.chapters } : {}),
   };
 }
 
@@ -1237,7 +1244,7 @@ function computeMangaStats(s = state) {
   }
   out.streak = cur; out.best = best;
   out.reading = mangas.filter(i => i.status === 'watching').map(it => {
-    const c = cacheRead(it.id), total = (c && c.d && c.d.chapters) || 0;
+    const c = cacheRead(it.id), total = chTotalOf(it) || (c && c.d && c.d.chapters) || 0;
     return { it, ch: it.ch || 0, total };
   }).sort((a, b) => (b.it.updatedAt || 0) - (a.it.updatedAt || 0));
   return out;
@@ -1259,8 +1266,10 @@ function drawChapters() {
   const box = $('#chap');
   if (!box || !detail) return;
   const it = state.items[detail.id], d = detail.d || {};
-  const total = d.chapters || 0, ch = (it && it.ch) || 0;
-  box.innerHTML = `<div class="chaprow"><div><div class="lbl">Chapters read</div><div class="sub">${total ? `of ${total}` : d.status === 'RELEASING' ? 'Still coming out' : ''}</div></div>
+  const own = !d.chapters, total = d.chapters || (it && it.chMax) || 0, ch = (it && it.ch) || 0;
+  const left = total ? Math.max(0, total - ch) : 0;
+  box.innerHTML = `<div class="chaprow"><div><div class="lbl">Chapters read</div>
+      <div class="sub">${total ? `of ${total}${own ? ' <button type="button" class="link chset" id="chset">edit</button>' : ''} · ${left ? `${left} left` : 'all caught up'}` : `Still coming out · <button type="button" class="link chset" id="chset">Set latest chapter</button>`}</div></div>
     <div class="stepper"><button type="button" data-ch="-1" aria-label="One chapter less">−</button><input id="chin" type="number" inputmode="numeric" min="0" value="${ch}" aria-label="Chapters read"><button type="button" data-ch="1" aria-label="One chapter more">+</button></div></div>
     ${total ? `<div class="chbar"><span style="width:${Math.min(100, ch / total * 100).toFixed(1)}%"></span></div>` : ''}`;
   const setCh = n => {
@@ -1277,6 +1286,23 @@ function drawChapters() {
     else if (total && n >= total && it.status !== 'watched') toast('All caught up', { label: 'Mark as read', run: () => { setStatus(detail.id, 'watched'); drawControls(); } });
   };
   box.querySelectorAll('[data-ch]').forEach(b => b.addEventListener('click', () => setCh(((state.items[detail.id] || {}).ch || 0) + Number(b.dataset.ch))));
+  const cs = $('#chset');
+  if (cs) cs.addEventListener('click', () => {
+    const sub = cs.parentElement;
+    sub.innerHTML = `Latest chapter <input id="chmax" type="number" inputmode="numeric" min="1" value="${(it && it.chMax) || ''}" placeholder="e.g. 380" enterkeyhint="done">`;
+    const mi = $('#chmax');
+    mi.focus();
+    let done = false;
+    const finish = () => {
+      if (done) return; done = true;
+      const v = Math.round(Number(mi.value)) || 0;
+      const { it: item } = ensureItem(detail.id, 'watching');
+      if (item) { if (v > 0) item.chMax = Math.min(v, 99999); else delete item.chMax; save(); }
+      drawChapters();
+    };
+    mi.addEventListener('keydown', e => { if (e.key === 'Enter') mi.blur(); });
+    mi.addEventListener('blur', finish);
+  });
   const inp = $('#chin');
   inp.addEventListener('change', () => setCh(Number(inp.value)));
   inp.addEventListener('keydown', e => { if (e.key === 'Enter') inp.blur(); });
