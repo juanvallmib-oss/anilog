@@ -811,6 +811,13 @@ html.min #view select { border: 0; background-color: transparent; color: var(--m
 
 .crtext { width: 100%; min-height: 90px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); font-size: 14px; resize: vertical; }
 
+/* Crunchyroll question (Alex's page) */
+.crask h3 { margin: 4px 0 6px; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.crask ol { margin: 10px 0; padding-left: 20px; }
+.crask li { margin: 6px 0; }
+.crask .btnrow { margin-top: 16px; }
+.crask .btnrow .btn { flex: 1; }
+
 /* iPhone zooms into any text box or menu under 16px when tapped, then the page drifts sideways.
    Last in the file so it beats the smaller sizes above. */
 input:not(.stepper input), select, textarea { font-size: 16px !important; }

@@ -3564,6 +3564,60 @@ document.addEventListener('touchend', async () => {
 if (!location.hash) history.replaceState(null, '', '#/library');
 render();
 
+// First open on a page that asks (data-crask, Alex's page only): "Do you watch on Crunchyroll?"
+// No: never asks again. Yes: how to bring the history in, then off to Stats.
+const CRASK_KEY = 'anilog.crask';
+function crAsk() {
+  const sheet = document.createElement('div');
+  sheet.className = 'sheetwrap';
+  sheet.innerHTML = `<div class="sheet crask" role="dialog" aria-label="Crunchyroll">
+    <div class="grab"></div>
+    <div class="crq">
+      <h3>Do you watch on Crunchyroll?</h3>
+      <p class="sub">AniLog can bring in what you’ve watched and show how much time you spend on anime.</p>
+      <div class="btnrow"><button type="button" class="btn" data-a="yes">Yes</button><button type="button" class="btn ghost" data-a="no">No</button></div>
+    </div>
+    <div class="crhow" hidden>
+      <h3>Bring in your Crunchyroll history</h3>
+      <ol class="sub">
+        <li>On a computer, open <strong>crunchyroll.com</strong> in Chrome and sign in.</li>
+        <li>Click the AniLog Crunchyroll extension, then <strong>Copy watch history</strong>.</li>
+        <li>Come back here and tap <strong>Paste</strong>. Mac and iPhone share copy and paste.</li>
+      </ol>
+      <p class="sub">You’ll see what you’re watching, episodes left, hours this week, month and year, your streak, top genres and more. You can do this later in Settings → Crunchyroll.</p>
+      <div class="btnrow"><button type="button" class="btn" data-a="paste">Paste</button><button type="button" class="btn ghost" data-a="later">Later</button></div>
+      <div id="crbox"></div>
+      <div id="crlog"></div>
+    </div>
+  </div>`;
+  document.body.appendChild(sheet);
+  requestAnimationFrame(() => sheet.classList.add('in'));
+  const close = () => { sheet.classList.remove('in'); setTimeout(() => sheet.remove(), 220); };
+  const run = async text => {
+    if (await importCrunchyroll(text)) { close(); location.hash = '#/stats'; }
+  };
+  sheet.addEventListener('click', async e => {
+    const a = e.target.closest('[data-a]');
+    if (!a) return;
+    const act = a.dataset.a;
+    if (act === 'no' || act === 'yes') { try { localStorage.setItem(CRASK_KEY, act); } catch {} }
+    if (act === 'no' || act === 'later') return close();
+    if (act === 'yes') { sheet.querySelector('.crq').hidden = true; sheet.querySelector('.crhow').hidden = false; return; }
+    if (act === 'paste') {
+      let text = '';
+      try { text = await navigator.clipboard.readText(); } catch {}
+      if (text && /anilog-cr/.test(text)) return run(text);
+      const box = sheet.querySelector('#crbox');
+      box.innerHTML = `<textarea class="crtext" placeholder="Paste here"></textarea><div class="btnrow"><button type="button" class="btn" data-a="go">Bring it in</button></div>`;
+      box.querySelector('textarea').focus();
+    }
+    if (act === 'go') run(sheet.querySelector('#crbox textarea').value);
+  });
+}
+try {
+  if (document.documentElement.dataset.crask && !localStorage.getItem(CRASK_KEY)) setTimeout(crAsk, 800);
+} catch {}
+
 setTimeout(trimCache, 4000);
 
 // Ask the browser not to clear our data when space runs low.
