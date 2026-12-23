@@ -137,17 +137,16 @@ def main():
         for s, e, at, d in grp.get('e') or []:
             merged[(grp['t'], s, e)] = [grp['t'], (grp.get('st') or [''])[0], s, e, at, d]
     full, got = not merged, []
-    size = 100
-    for page in range(1, 61 if full else 3):
-        for attempt in range(3):
-            q = urllib.parse.urlencode({'page_size': size, 'page': page, 'locale': 'en-US'})
-            try:
-                j = req(f'{CR}/content/v2/{acct}/watch-history?{q}', headers=auth); break
-            except urllib.error.HTTPError as e:
-                body = e.read()[:400].decode('utf-8', 'replace').replace(acct, '<account>')
-                print(f'history page {page} size {size}: HTTP {e.code} {body}')
-                if e.code != 400 or attempt == 2: raise
-                size = 50 if size == 100 else 20
+    # Crunchyroll serves at most 10 pages of 100 (the newest 1,000 episodes); past that it says "invalid page".
+    for page in range(1, 11 if full else 3):
+        q = urllib.parse.urlencode({'page_size': 100, 'page': page, 'locale': 'en-US'})
+        try:
+            j = req(f'{CR}/content/v2/{acct}/watch-history?{q}', headers=auth)
+        except urllib.error.HTTPError as e:
+            body = e.read()[:300].decode('utf-8', 'replace')
+            if e.code == 400 and page > 1 and '"page"' in body: break
+            print(f'history page {page}: HTTP {e.code} {body.replace(acct, "<account>")}')
+            raise
         before = len(got); episodes(j.get('data') or [], got)
         if not j.get('data') or len(got) == before: break
     for t, st, s, e, at, d in got:
