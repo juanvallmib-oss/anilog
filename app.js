@@ -19,7 +19,18 @@ document.documentElement.classList.toggle('min', MIN);
 const MANGA_LABEL = { plan: 'Plan to read', watching: 'Reading', watched: 'Read' };
 const isManga = it => !!it && it.type === 'manga';
 // A manga's chapter count: AniList's (finished series), else the latest chapter you set.
-const chTotalOf = it => (it && (it.chTotal || it.chMax)) || 0;
+const chTotalOf = it => (it && (it.chTotal || latestCh(it))) || 0;
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+// The latest chapter you set, plus one for every release day that has passed since.
+function latestCh(it) {
+  if (!it || !it.chMax) return 0;
+  if (!Number.isInteger(it.chDay) || !it.chAt) return it.chMax;
+  const d = new Date(it.chAt), today = new Date();
+  d.setHours(0, 0, 0, 0); today.setHours(0, 0, 0, 0);
+  let n = 0;
+  for (let i = 0; i < 3650 && d < today; i++) { d.setDate(d.getDate() + 1); if (d.getDay() === it.chDay) n++; }
+  return it.chMax + n;
+}
 const stLabel = (it, st = it && it.status) => (isManga(it) ? MANGA_LABEL : STATUS_LABEL)[st];
 const TABS = { library: 'Library', rank: 'Ranking', discover: 'For You', friends: 'Friends', settings: 'Settings' };
 
@@ -211,6 +222,9 @@ function normalizeState(s) {
       if (Number.isInteger(it.ch) && it.ch > 0) out.items[id].ch = Math.min(it.ch, 99999);
       // chTotal: chapter count from AniList (finished manga). chMax: latest chapter you set yourself (still coming out).
       for (const f of ['chTotal', 'chMax']) if (Number.isInteger(it[f]) && it[f] > 0) out.items[id][f] = Math.min(it[f], 99999);
+      // chDay: weekday new chapters come out (0 = Sunday); chAt: when chMax was set. Latest = chMax + release days since.
+      if (Number.isInteger(it.chDay) && it.chDay >= 0 && it.chDay <= 6) out.items[id].chDay = it.chDay;
+      if (Number(it.chAt) > 1e12) out.items[id].chAt = Number(it.chAt);
       // chd: chapters read per day ("2026-12-24": 5), for manga stats.
       if (it.chd && typeof it.chd === 'object') {
         const chd = {};
@@ -296,7 +310,7 @@ function backupRead() {
    items leave a dated marker, and the ranking order has its own date. Sync
    uses these to merge two devices without losing either side's edits. */
 const NOTE_MAX = 60;
-const itemBody = it => JSON.stringify([it.status, it.myRating, it.eps, it.addedAt, it.note || '', it.ch || 0, it.chd || null, it.chMax || 0]);
+const itemBody = it => JSON.stringify([it.status, it.myRating, it.eps, it.addedAt, it.note || '', it.ch || 0, it.chd || null, it.chMax || 0, it.chDay ?? -1, it.chAt || 0]);
 function snapOf(s) {
   const body = {}, at = {};
   for (const [id, it] of Object.entries(s.items)) { body[id] = itemBody(it); at[id] = it.updatedAt; }
@@ -1266,10 +1280,11 @@ function drawChapters() {
   const box = $('#chap');
   if (!box || !detail) return;
   const it = state.items[detail.id], d = detail.d || {};
-  const own = !d.chapters, total = d.chapters || (it && it.chMax) || 0, ch = (it && it.ch) || 0;
+  const own = !d.chapters, total = d.chapters || latestCh(it), ch = (it && it.ch) || 0;
+  const weekly = own && it && Number.isInteger(it.chDay) && it.chMax;
   const left = total ? Math.max(0, total - ch) : 0;
   box.innerHTML = `<div class="chaprow"><div><div class="lbl">Chapters read</div>
-      <div class="sub">${total ? `of ${total}${own ? ' <button type="button" class="link chset" id="chset">edit</button>' : ''} · ${left ? `${left} left` : 'all caught up'}` : `Still coming out · <button type="button" class="link chset" id="chset">Set latest chapter</button>`}</div></div>
+      <div class="sub">${total ? `of ${total}${own ? ' <button type="button" class="link chset" id="chset">edit</button>' : ''} · ${left ? `${left} left` : 'all caught up'}${weekly ? `<br>+1 every ${WEEKDAYS[it.chDay]}` : ''}` : `Still coming out · <button type="button" class="link chset" id="chset">Set latest chapter</button>`}</div></div>
     <div class="stepper"><button type="button" data-ch="-1" aria-label="One chapter less">−</button><input id="chin" type="number" inputmode="numeric" min="0" value="${ch}" aria-label="Chapters read"><button type="button" data-ch="1" aria-label="One chapter more">+</button></div></div>
     ${total ? `<div class="chbar"><span style="width:${Math.min(100, ch / total * 100).toFixed(1)}%"></span></div>` : ''}`;
   const setCh = n => {
@@ -1288,20 +1303,24 @@ function drawChapters() {
   box.querySelectorAll('[data-ch]').forEach(b => b.addEventListener('click', () => setCh(((state.items[detail.id] || {}).ch || 0) + Number(b.dataset.ch))));
   const cs = $('#chset');
   if (cs) cs.addEventListener('click', () => {
-    const sub = cs.parentElement;
-    sub.innerHTML = `Latest chapter <input id="chmax" type="number" inputmode="numeric" min="1" value="${(it && it.chMax) || ''}" placeholder="e.g. 380" enterkeyhint="done">`;
+    if (box.querySelector('.chedit')) return;
+    const day = it && Number.isInteger(it.chDay) ? it.chDay : -1;
+    box.querySelector('.chaprow').insertAdjacentHTML('afterend', `<div class="chedit">Latest chapter <input id="chmax" type="number" inputmode="numeric" min="1" value="${latestCh(it) || ''}" placeholder="e.g. 380">
+      <select id="chday" aria-label="New chapters come out"><option value="-1">Not weekly</option>${WEEKDAYS.map((w, i) => `<option value="${i}" ${i === day ? 'selected' : ''}>Every ${w}</option>`).join('')}</select>
+      <button type="button" class="link" id="chok">Done</button></div>`);
     const mi = $('#chmax');
     mi.focus();
-    let done = false;
-    const finish = () => {
-      if (done) return; done = true;
-      const v = Math.round(Number(mi.value)) || 0;
+    $('#chok').addEventListener('click', () => {
+      const v = Math.round(Number(mi.value)) || 0, dd = Number($('#chday').value);
       const { it: item } = ensureItem(detail.id, 'watching');
-      if (item) { if (v > 0) item.chMax = Math.min(v, 99999); else delete item.chMax; save(); }
+      if (item) {
+        if (v > 0) { item.chMax = Math.min(v, 99999); item.chAt = Date.now(); } else { delete item.chMax; delete item.chAt; }
+        if (v > 0 && dd >= 0) item.chDay = dd; else delete item.chDay;
+        save();
+      }
       drawChapters();
-    };
-    mi.addEventListener('keydown', e => { if (e.key === 'Enter') mi.blur(); });
-    mi.addEventListener('blur', finish);
+    });
+    mi.addEventListener('keydown', e => { if (e.key === 'Enter') $('#chok').click(); });
   });
   const inp = $('#chin');
   inp.addEventListener('change', () => setCh(Number(inp.value)));

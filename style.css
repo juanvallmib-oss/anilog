@@ -732,4 +732,6 @@ html.min .backdrop { filter: blur(32px) saturate(1.1) brightness(0.45); }
 html.min #view > .card:first-child { border-top: 0; padding-top: 8px; }
 
 .chset { font-size: inherit; }
-#chmax { width: 70px; margin-left: 6px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--chip); font-size: 16px; }
+#chmax { width: 70px; margin: 0 6px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--chip); font-size: 16px; }
+.chedit { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; font-size: 14px; color: var(--muted); }
+#chday { padding: 3px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--chip); font-size: 14px; }
