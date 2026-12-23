@@ -17,6 +17,28 @@ const titleEl = document.getElementById('title');
 const backBtn = document.getElementById('back');
 const $ = (sel, root = document) => root.querySelector(sel);
 
+/* ---------------- theme ---------------- */
+
+const ACCENTS = [['violet', '#9d8cff'], ['blue', '#6aa8ff'], ['teal', '#3fd0c0'], ['green', '#5fd38d'], ['gold', '#ffc94d'], ['orange', '#ff9f5a'], ['red', '#ff6b6b'], ['pink', '#ff7ab6']];
+const TONES = [['black', 'Black'], ['dark', 'Dark'], ['dim', 'Dim']];
+const TONE_BG = { black: '#000000', dark: '#0c0c10', dim: '#1c1d24' };
+let theme = (() => { try { return { accent: 'violet', tone: 'dark', ...JSON.parse(localStorage.getItem('anilog.theme')) }; } catch { return { accent: 'violet', tone: 'dark' }; } })();
+function applyTheme() {
+  const hex = (ACCENTS.find(a => a[0] === theme.accent) || ACCENTS[0])[1];
+  const n = parseInt(hex.slice(1), 16);
+  const root = document.documentElement;
+  root.style.setProperty('--accent', hex);
+  root.style.setProperty('--accent-soft', `rgba(${n >> 16}, ${(n >> 8) & 255}, ${n & 255}, 0.16)`);
+  root.dataset.tone = TONE_BG[theme.tone] ? theme.tone : 'dark';
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = TONE_BG[root.dataset.tone];
+}
+function saveTheme() {
+  try { localStorage.setItem('anilog.theme', JSON.stringify(theme)); } catch {}
+  applyTheme();
+}
+applyTheme();
+
 /* ---------------- utils ---------------- */
 
 function esc(s) {
@@ -104,7 +126,11 @@ document.addEventListener('error', e => {
 /* ---------------- state ---------------- */
 
 function normalizeState(s) {
-  const out = { apiKey: '', items: {}, rank: [], deleted: {}, rankAt: 0, name: '', friends: [], sent: [], dismissed: {} };
+  const out = { apiKey: '', items: {}, rank: [], deleted: {}, rankAt: 0, name: '', friends: [], sent: [], dismissed: {}, hidden: {} };
+  // hidden: AniList id -> { on, t, title }; "on: false" entries remember an un-hide so sync doesn't undo it.
+  if (s && s.hidden && typeof s.hidden === 'object') for (const [k, v] of Object.entries(s.hidden)) {
+    if (/^\d+$/.test(k) && v && typeof v === 'object' && Number(v.t) > 0) out.hidden[k] = { on: !!v.on, t: Number(v.t), title: String(v.title || '').slice(0, 120) };
+  }
   if (s && Array.isArray(s.sent)) {
     const cutoff = Date.now() - 60 * 24 * 60 * 60 * 1000;
     out.sent = s.sent.filter(r => r && /^[0-9a-f]{20,40}$/i.test(r.to) && /^tt\d+$/.test(r.id) && Number(r.at) > cutoff)
@@ -1121,6 +1147,22 @@ function viewSettings() {
     </section>
 
     <section class="card">
+      <h3>Appearance</h3>
+      <div class="lbl" style="margin:10px 0 8px">Accent color</div>
+      <div class="swatches">${ACCENTS.map(([k, hex]) => `<button type="button" class="swatch ${theme.accent === k ? 'on' : ''}" data-accent="${k}" style="--sw:${hex}" aria-label="${k}"></button>`).join('')}</div>
+      <div class="lbl" style="margin:16px 0 8px">Background</div>
+      <div class="seg flushseg">${TONES.map(([k, l]) => `<button type="button" data-tone="${k}" class="${theme.tone === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    </section>
+
+    <section class="card">
+      <h3>Hidden from For You</h3>
+      ${hiddenCount()
+        ? `<p class="sub">${hiddenCount()} show${hiddenCount() === 1 ? '' : 's'} you marked Not interested won’t be recommended.</p>
+           <div class="btnrow"><button type="button" class="btn ghost" id="unhide">Show them again</button></div>`
+        : '<p class="sub">Tap the × on any For You poster to stop seeing it.</p>'}
+    </section>
+
+    <section class="card">
       <h3>Install on iPhone</h3>
       <p class="sub">Open this page in Safari, tap the Share button, then <strong>Add to Home Screen</strong>. AniLog then opens full-screen like a regular app.</p>
     </section>
@@ -1169,6 +1211,10 @@ function viewSettings() {
   });
 
   bindSyncCard();
+  view.querySelectorAll('[data-accent]').forEach(b => b.addEventListener('click', () => { theme.accent = b.dataset.accent; saveTheme(); viewSettings(); }));
+  view.querySelectorAll('[data-tone]').forEach(b => b.addEventListener('click', () => { theme.tone = b.dataset.tone; saveTheme(); viewSettings(); }));
+  const uh = $('#unhide');
+  if (uh) confirmTap(uh, 'Tap again to confirm', () => { const now = Date.now(); for (const h of Object.values(state.hidden)) if (h.on) { h.on = false; h.t = now; } save(); toast('Hidden shows are back'); viewSettings(); });
   $('#alimport').addEventListener('click', () => importAniList($('#aluser').value.trim()));
   $('#malfile').addEventListener('change', importMalFile);
   $('#export').addEventListener('click', exportBackup);
@@ -1389,10 +1435,12 @@ async function loadBrowse(genre) {
   if (disc.browse === genre) { disc.browseLoading = false; drawDiscover(); }
 }
 
+const notHidden = m => !(state.hidden[m.id] && state.hidden[m.id].on);
+const hiddenCount = () => Object.values(state.hidden).filter(h => h.on).length;
 function alTile(m, sub) {
   const sc = m.averageScore ? m.averageScore / 10 : null;
   return `<a class="tile" href="#/search" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}">
-    <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></span>` : ''}</div>
+    <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${sc ? `<span class="tl"><span class="pill ${rClass(sc)}">${fmt(sc)}</span></span>` : ''}<button type="button" class="hidebtn" data-hide="${m.id}" data-title="${esc(alName(m))}" aria-label="Not interested">&times;</button></div>
     <div class="tname">${esc(alName(m))}</div>
     <div class="tsub">${esc(sub)}</div>
   </a>`;
@@ -1416,7 +1464,7 @@ function randomPick() {
 
 // "Something new": your personal picks first, then popular AniList shows.
 async function randomNew() {
-  const fits = m => (!pickKind || (pickKind === 'movie') === (m.format === 'MOVIE'))
+  const fits = m => notHidden(m) && (!pickKind || (pickKind === 'movie') === (m.format === 'MOVIE'))
     && (!pickGenre || (m.genres || []).includes(pickGenre)) && notOwned(m) && (!pickNew || m.id !== pickNew.id);
   let pool = disc.picks.map(p => p.m).filter(fits).slice(0, 30);
   if (pool.length < 3) {
@@ -1491,7 +1539,7 @@ function seasonHTML() {
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const body = seasonState.loading ? '<div class="loading">Loading…</div>'
     : seasonState.err ? `<div class="notice err">${esc(seasonState.err)}</div>`
-    : seasonState.list ? `<div class="grid">${seasonState.list.map(m => alTile(m,
+    : seasonState.list ? `<div class="grid">${seasonState.list.filter(notHidden).map(m => alTile(m,
         seasonState.which === 1 && m.startDate && m.startDate.month ? `Starts ${MON[m.startDate.month - 1]}${m.startDate.day ? ' ' + m.startDate.day : ''}` : (m.genres || []).slice(0, 2).join(' · '))).join('')}</div>` : '';
   return `<h2 class="sec">Season chart</h2>
     <div class="chips" id="seasonsel">${[0, 1].map(w => `<button type="button" data-season="${w}" class="${seasonState.which === w ? 'on' : ''}">${w ? 'Next' : 'This season'} · ${seasonAt(w).label}</button>`).join('')}</div>
@@ -1506,13 +1554,13 @@ function drawDiscover() {
     if (disc.loading && !disc.picks.length) picksHTML = `<div class="loading">Finding picks for you…</div>`;
     else if (disc.error && !disc.picks.length) picksHTML = `<div class="notice err">${esc(disc.error)}</div>`;
     else {
-      const list = disc.picks.filter(p => !disc.pick || (p.m.genres || []).includes(disc.pick)).slice(0, 18);
+      const list = disc.picks.filter(p => notHidden(p.m) && (!disc.pick || (p.m.genres || []).includes(disc.pick))).slice(0, 18);
       picksHTML = list.length
         ? `<div class="grid">${list.map(p => alTile(p.m, 'Like ' + p.because)).join('')}</div>`
         : `<p class="hint">${disc.picks.length ? 'No picks in this genre yet.' : 'Rate a few shows you’ve watched and picks will show up here.'}</p>`;
     }
   }
-  const bl = disc.browseList ? disc.browseList.filter(notOwned).slice(0, 24) : [];
+  const bl = disc.browseList ? disc.browseList.filter(m => notOwned(m) && notHidden(m)).slice(0, 24) : [];
   view.innerHTML = `
     ${pickHTML()}
     ${hasLib ? `
@@ -1538,6 +1586,17 @@ function drawDiscover() {
   view.querySelectorAll('[data-b]').forEach(b => b.addEventListener('click', () => loadBrowse(b.dataset.b)));
   view.querySelectorAll('[data-q]').forEach(a => a.addEventListener('click', e => {
     e.preventDefault();
+    const hb = e.target.closest('[data-hide]');
+    if (hb) {
+      e.stopPropagation();
+      const id = hb.dataset.hide;
+      state.hidden[id] = { on: true, t: Date.now(), title: hb.dataset.title || '' };
+      if (pickNew && String(pickNew.id) === id) pickNew = null;
+      save();
+      drawDiscover();
+      toast('Hidden from For You', { label: 'Undo', run: () => { state.hidden[id] = { ...state.hidden[id], on: false, t: Date.now() }; save(); drawDiscover(); } });
+      return;
+    }
     openAniList(a);
   }));
 }
@@ -2014,7 +2073,7 @@ async function gh(path, opts = {}, token = syncCfg.token) {
 }
 
 function syncPayload(s) {
-  return JSON.stringify({ app: 'anilog', version: 2, name: s.name, friends: s.friends, sent: s.sent, dismissed: s.dismissed, items: s.items, deleted: s.deleted, rank: s.rank, rankAt: s.rankAt }, null, 1);
+  return JSON.stringify({ app: 'anilog', version: 2, name: s.name, friends: s.friends, sent: s.sent, dismissed: s.dismissed, hidden: s.hidden, items: s.items, deleted: s.deleted, rank: s.rank, rankAt: s.rankAt }, null, 1);
 }
 
 // Merge two libraries: newest change wins per title, deletions win over older edits.
@@ -2027,6 +2086,8 @@ function mergeStates(a, b, keepLocalRank = false) {
   for (const src of [a, b]) for (const r of src.sent || []) sent.set(r.to + r.id, r);
   out.sent = [...sent.values()].sort((x, y) => x.at - y.at).slice(-40);
   out.dismissed = { ...(b.dismissed || {}), ...(a.dismissed || {}) };
+  out.hidden = {};
+  for (const src of [a, b]) for (const [k, v] of Object.entries(src.hidden || {})) if (!out.hidden[k] || v.t > out.hidden[k].t) out.hidden[k] = v;
   for (const src of [a, b]) for (const [id, t] of Object.entries(src.deleted)) out.deleted[id] = Math.max(out.deleted[id] || 0, t);
   for (const src of [a, b]) for (const [id, it] of Object.entries(src.items)) {
     const cur = out.items[id];
@@ -2073,7 +2134,7 @@ async function syncNow({ manual = false } = {}) {
     if (f && f.truncated && f.raw_url) text = await (await fetch(f.raw_url, { cache: 'no-store' })).text();
     let remote = null;
     try { remote = normalizeState(JSON.parse(text)); } catch {}
-    const before = JSON.stringify([state.items, state.rank]);
+    const before = JSON.stringify([state.items, state.rank, state.hidden]);
     const dirty = syncCfg.rankDirty || 0;
     const merged = remote ? mergeStates(state, remote, !!dirty) : state;
     if (merged !== state) {
@@ -2093,9 +2154,10 @@ async function syncNow({ manual = false } = {}) {
     syncCfg.lastSync = Date.now();
     syncCfg.error = '';
     saveSyncCfg();
-    if (before !== JSON.stringify([state.items, state.rank])) {
+    if (before !== JSON.stringify([state.items, state.rank, state.hidden])) {
       const r = parseRoute();
-      if (r.name === 'library' || r.name === 'rank') render();
+      const typing = document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
+      if (r.name === 'library' || r.name === 'rank' || r.name === 'discover' || (r.name === 'settings' && !typing)) render();
     }
     if (manual) toast('Synced');
   } catch (err) {
