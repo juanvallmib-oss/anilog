@@ -1772,7 +1772,7 @@ function viewSettings() {
 
     <section class="card">
       <h3>Crunchyroll</h3>
-      <p class="sub">On your computer, click the Crunchyroll Study extension in Chrome, then <strong>Copy watch history</strong>. Paste it here: Mac and iPhone share copy and paste. Shows get added and the episodes you finished get ticked. Run it again any time to catch up.</p>
+      <p class="sub">${syncCfg.crAt ? `<strong>Automatic.</strong> Episodes you finish on Crunchyroll get ticked here by themselves. Last new episode ${ago(syncCfg.crAt)}.` : 'Copy your watch history with the Chrome extension (<strong>Copy watch history</strong>) and paste it here. Finished episodes get ticked.'}</p>
       <div class="btnrow"><button type="button" class="btn" id="crpaste">Paste from Crunchyroll</button><label class="btn ghost filelabel">Choose file<input type="file" id="crfile" accept=".json,application/json"></label></div>
       <div id="crbox"></div>
       <div id="crlog"></div>
@@ -3084,8 +3084,8 @@ async function importCrunchyroll(text) {
   const log = (h, c = 'sub') => { const el = $('#crlog'); if (el) el.innerHTML = `<p class="${c}" style="margin-top:12px">${h}</p>`; };
   let data;
   try { data = JSON.parse(String(text).trim()); } catch {}
-  if (!data || data.app !== 'anilog-cr' || !Array.isArray(data.s)) return log('That isn’t Crunchyroll history from the extension. Click <strong>Copy watch history</strong> again and paste.', 'sub bad');
-  if (crImporting) return;
+  if (!data || data.app !== 'anilog-cr' || !Array.isArray(data.s)) return void log('That isn’t Crunchyroll history from the extension. Click <strong>Copy watch history</strong> again and paste.', 'sub bad');
+  if (crImporting) return false;
   crImporting = true;
   const box = $('#crbox'); if (box) box.innerHTML = '';
   let map = {};
@@ -3138,7 +3138,21 @@ async function importCrunchyroll(text) {
     + (stopped ? ` Stopped early: ${esc(stopped)} Paste again later for the rest.` : '')
     + (missed.length ? `<br>Couldn’t find (${missed.length}): ${missed.slice(0, 20).map(esc).join(', ')}${missed.length > 20 ? '…' : ''}.` : ''),
     stopped ? 'sub bad' : 'sub ok');
-  if (added || ticked) toast(`Crunchyroll: ${added} shows, ${ticked} episodes`);
+  if (added || ticked) toast(ticked ? `Crunchyroll: ticked ${ticked} episode${ticked === 1 ? '' : 's'}` : `Crunchyroll: added ${added} show${added === 1 ? '' : 's'}`);
+  return !stopped;
+}
+
+// Automatic: a GitHub job saves your Crunchyroll history as crunchyroll.json in the sync gist.
+const CR_FILE = 'crunchyroll.json';
+async function crFromGist(gist) {
+  const f = gist && gist.files && gist.files[CR_FILE];
+  if (!f || crImporting) return;
+  let text = f.content || '';
+  if (f.truncated && f.raw_url) text = await (await fetch(f.raw_url, { cache: 'no-store' })).text();
+  let at = 0;
+  try { at = JSON.parse(text).at || 0; } catch {}
+  if (!at || at <= (syncCfg.crAt || 0)) return;
+  if (await importCrunchyroll(text)) { syncCfg.crAt = at; saveSyncCfg(); }
 }
 
 function importLog(html, cls = 'sub') {
@@ -3397,6 +3411,7 @@ async function syncNow({ manual = false } = {}) {
     for (const [id, t] of Object.entries(dirtyItems)) if (syncCfg.dirtyItems && syncCfg.dirtyItems[id] === t) delete syncCfg.dirtyItems[id];
     syncCfg.remoteRankAt = Math.max(syncCfg.remoteRankAt || 0, state.rankAt || 0);
     await pushProfile();
+    setTimeout(() => crFromGist(gist).catch(() => {}), 0);
     syncCfg.lastSync = Date.now();
     syncCfg.error = '';
     saveSyncCfg();
