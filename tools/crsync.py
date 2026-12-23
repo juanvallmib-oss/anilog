@@ -121,6 +121,12 @@ def main():
         fail('Crunchyroll sign-in failed. Copy a fresh sign-in with the Chrome extension and update the CR_ETP_RT secret.')
     print('::add-mask::' + tok['access_token'])
     if tok.get('refresh_token'): print('::add-mask::' + tok['refresh_token'])
+    new_rt = tok.get('refresh_token') or saved
+    if new_rt and new_rt != saved:
+        keep = {**prev, 'app': 'anilog-cr', 'v': 1, 'dev': device, 'kf': secret_fp, 'k': seal(key, new_rt)}
+        keep.setdefault('s', []); keep.setdefault('at', 0)
+        gh('/gists/' + gid, gtoken, {'files': {OUT_FILE: {'content': json.dumps(keep, separators=(',', ':'))}}}, 'PATCH')
+        prev, saved = keep, new_rt
     auth = {'Authorization': 'Bearer ' + tok['access_token']}
     acct = tok.get('account_id') or req(CR + '/accounts/v1/me', headers=auth).get('account_id')
     if not acct: fail('Could not find the Crunchyroll account id.')
@@ -131,9 +137,17 @@ def main():
         for s, e, at, d in grp.get('e') or []:
             merged[(grp['t'], s, e)] = [grp['t'], (grp.get('st') or [''])[0], s, e, at, d]
     full, got = not merged, []
+    size = 100
     for page in range(1, 61 if full else 3):
-        q = urllib.parse.urlencode({'page_size': 100, 'page': page, 'locale': 'en-US'})
-        j = req(f'{CR}/content/v2/{acct}/watch-history?{q}', headers=auth)
+        for attempt in range(3):
+            q = urllib.parse.urlencode({'page_size': size, 'page': page, 'locale': 'en-US'})
+            try:
+                j = req(f'{CR}/content/v2/{acct}/watch-history?{q}', headers=auth); break
+            except urllib.error.HTTPError as e:
+                body = e.read()[:400].decode('utf-8', 'replace').replace(acct, '<account>')
+                print(f'history page {page} size {size}: HTTP {e.code} {body}')
+                if e.code != 400 or attempt == 2: raise
+                size = 50 if size == 100 else 20
         before = len(got); episodes(j.get('data') or [], got)
         if not j.get('data') or len(got) == before: break
     for t, st, s, e, at, d in got:
@@ -148,8 +162,7 @@ def main():
     for x in s_out: x['e'].sort()
 
     changed = s_out != (prev.get('s') or [])
-    new_rt = tok.get('refresh_token') or saved
-    if changed or new_rt != saved or not prev:
+    if changed or not prev.get('s'):
         now = int(time.time() * 1000)
         out = {'app': 'anilog-cr', 'v': 1, 'auto': True, 'signedIn': True, 'at': now if changed else prev.get('at', now),
                'dev': device, 'kf': secret_fp, 'k': seal(key, new_rt) if new_rt else None, 's': s_out}
