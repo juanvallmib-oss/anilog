@@ -95,7 +95,7 @@ a { color: inherit; }
   background: var(--card); border: 1px solid var(--line);
 }
 .notice.err { color: var(--danger); }
-.foot { text-align: center; color: var(--muted); font-size: 13px; margin: 24px 0; }
+.foot { text-align: center; color: var(--muted); font-size: 13px; margin: 24px 16px; }
 .foot a { color: var(--muted); }
 
 .btn {
@@ -465,3 +465,21 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 /* recent searches */
 .recent { margin: 6px 16px 0; }
 .recenthead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+
+/* stats */
+.statstrip {
+  display: flex; align-items: center; gap: 10px; margin: 4px 16px 12px; padding: 12px 14px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px; text-decoration: none; color: var(--muted); font-size: 14px;
+}
+.statstrip strong { color: var(--text); font-weight: 700; }
+.statstrip .chev { margin-left: auto; }
+.dotsep { width: 4px; height: 4px; border-radius: 50%; background: var(--muted); opacity: 0.6; }
+.statgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 4px 16px 0; }
+.stat { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; }
+.stat .big { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; margin: 4px 0 2px; }
+.bar { height: 4px; border-radius: 4px; background: var(--chip); margin-top: 8px; overflow: hidden; }
+.bar span { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.chips.pad, .mini.pad { padding-left: 16px; padding-right: 16px; }
+.mini.pad { margin: 0; }
+.chipstatic { flex: none; border: 1px solid var(--line); background: var(--card); border-radius: 99px; padding: 6px 14px; font-size: 14px; font-weight: 600; }
+.fstats { margin-top: 2px; }

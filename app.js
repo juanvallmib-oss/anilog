@@ -151,7 +151,8 @@ function normalizeState(s) {
       if (!/^tt\d+$/.test(id) || !it || typeof it !== 'object') continue;
       const eps = {};
       if (it.eps && typeof it.eps === 'object') {
-        for (const k of Object.keys(it.eps)) if (/^\d+x\d+$/.test(k) && it.eps[k]) eps[k] = true;
+        // A tick is either a date (ms) or true for ticks made before dates were saved.
+        for (const k of Object.keys(it.eps)) if (/^\d+x\d+$/.test(k) && it.eps[k]) eps[k] = Number(it.eps[k]) > 1e12 ? Number(it.eps[k]) : true;
       }
       const r = Number(it.myRating);
       out.items[id] = {
@@ -167,6 +168,7 @@ function normalizeState(s) {
         eps,
       };
       if (Number(it.importedAt) > 0) out.items[id].importedAt = Number(it.importedAt);
+      if (Number(it.watchedAt) > 1e12) out.items[id].watchedAt = Number(it.watchedAt);
       const u = Number(it.updatedAt);
       out.items[id].updatedAt = Number.isFinite(u) && u > 0 ? u : out.items[id].addedAt;
     }
@@ -422,6 +424,7 @@ const scrollPos = {};
 function parseRoute() {
   const [name, arg] = location.hash.replace(/^#\/?/, '').split('/');
   if (name === 'title' && /^tt\d+$/.test(arg || '')) return { name: 'title', id: arg };
+  if (name === 'stats') return { name: 'stats' };
   if (name === 'friends' && arg === 'add') return { name: 'friends', add: location.hash.split('/')[3] || '' };
   if (TABS[name]) return { name };
   return { name: 'library' };
@@ -431,7 +434,8 @@ function render() {
   const r = parseRoute();
   const key = r.name === 'title' ? 'title/' + r.id : r.name;
   if (currentKey && currentKey !== key) scrollPos[currentKey] = window.scrollY;
-  if (r.name === 'title') {
+  const sub = r.name === 'title' || r.name === 'stats';
+  if (sub) {
     if (currentKey !== key) cameFromTab = currentKey !== null && !currentKey.startsWith('title/');
   } else {
     lastTab = r.name;
@@ -439,12 +443,13 @@ function render() {
   currentKey = key;
   const token = ++renderToken;
 
-  const activeTab = r.name === 'title' ? lastTab : r.name;
+  const activeTab = sub ? lastTab : r.name;
   document.querySelectorAll('#tabs a').forEach(a => a.classList.toggle('on', a.dataset.tab === activeTab));
-  backBtn.hidden = r.name !== 'title';
-  titleEl.textContent = r.name === 'title' ? '' : TABS[r.name];
+  backBtn.hidden = !sub;
+  titleEl.textContent = r.name === 'title' ? '' : r.name === 'stats' ? 'Your stats' : TABS[r.name];
 
   if (r.name === 'title') { viewTitle(r.id, token); window.scrollTo(0, 0); return; }
+  if (r.name === 'stats') { viewStats(); window.scrollTo(0, 0); return; }
   ({ library: viewLibrary, rank: viewRank, discover: viewDiscover, friends: viewFriends, search: viewSearch, settings: viewSettings })[r.name](r);
   window.scrollTo(0, scrollPos[key] || 0);
 }
@@ -512,6 +517,7 @@ function viewLibrary() {
     return;
   }
   view.innerHTML = `
+    ${statsStrip()}
     <div class="searchbar"><input id="libq" type="search" placeholder="Search your library" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" value="${esc(libQuery)}"><button type="button" id="libqclear" class="qclear" aria-label="Clear"${libQuery ? '' : ' hidden'}>&times;</button></div>
     <div class="seg">${filters.map(([k, l]) => `<button type="button" data-filter="${k}" class="${k === libFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
     <div class="toolbar"><span class="sub" id="libcount"></span>
@@ -868,7 +874,7 @@ function setStatus(id, status) {
   if (!it) return;
   const was = created ? null : it.status;
   it.status = status;
-  if (status === 'watched' && was !== 'watched') placeInRank(id);
+  if (status === 'watched' && was !== 'watched') { placeInRank(id); if (!created || it.type === 'movie') it.watchedAt = Date.now(); }
   syncRank(state);
   save();
   if (created) toast(`Added to ${STATUS_LABEL[status]}`);
@@ -1131,7 +1137,7 @@ function onEpisodesClick(e) {
   if (!it) return;
   if (tick) {
     const k = tick.dataset.ep;
-    if (it.eps[k]) delete it.eps[k]; else it.eps[k] = true;
+    if (it.eps[k]) delete it.eps[k]; else it.eps[k] = Date.now();
   } else {
     const sel = detail.season;
     const keys = detail.e.s[sel].map(ep => `${sel}x${ep.e}`);
@@ -1315,6 +1321,121 @@ function onImportFile(e) {
   reader.readAsText(file);
 }
 
+/* ---------------- Stats ----------------
+   Built from episodes you tick (each tick saves its date) and movies you mark
+   Watched. Episode length comes from AniList, then IMDb, else 24 minutes. */
+
+function minutesPerEp(it) {
+  const c = alCacheGet(it.id);
+  if (c && c.m && c.m.duration) return c.m.duration;
+  const e = cacheRead(it.id);
+  const rt = e && e.d && parseInt(e.d.Runtime, 10);
+  if (rt > 0) return it.type === 'movie' ? rt : Math.min(rt, 60);
+  return it.type === 'movie' ? 100 : 24;
+}
+function episodeTotal(it) {
+  const e = cacheRead(it.id);
+  if (e && e.s) {
+    const n = Object.values(e.s).reduce((a, list) => a + (Array.isArray(list) ? list.length : 0), 0);
+    if (n) return n;
+  }
+  const c = alCacheGet(it.id);
+  return (c && c.m && c.m.episodes) || 0;
+}
+const dayKey = t => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; };
+function fmtHours(min) {
+  if (!min) return '0h';
+  const h = Math.floor(min / 60), m = Math.round(min % 60);
+  return h ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+}
+
+function computeStats(s = state) {
+  const now = new Date();
+  const startWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7)).getTime(); // Monday
+  const startMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const startYear = new Date(now.getFullYear(), 0, 1).getTime();
+  const out = { week: 0, month: 0, year: 0, weekEps: 0, monthEps: 0, yearEps: 0, days: new Set() };
+  const add = (t, min, isEp) => {
+    out.days.add(dayKey(t));
+    if (t >= startYear) { out.year += min; if (isEp) out.yearEps++; }
+    if (t >= startMonth) { out.month += min; if (isEp) out.monthEps++; }
+    if (t >= startWeek) { out.week += min; if (isEp) out.weekEps++; }
+  };
+  for (const it of Object.values(s.items)) {
+    const per = minutesPerEp(it);
+    for (const v of Object.values(it.eps || {})) if (typeof v === 'number') add(v, per, true);
+    if (it.type === 'movie' && it.status === 'watched' && it.watchedAt) add(it.watchedAt, per, false);
+  }
+  // Streak: days in a row with something watched, counting back from today (or yesterday).
+  const day = 24 * 60 * 60 * 1000;
+  let cur = 0, t = Date.now();
+  if (!out.days.has(dayKey(t))) t -= day;
+  while (out.days.has(dayKey(t))) { cur++; t -= day; }
+  const sorted = [...out.days].map(k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m, d).getTime(); }).sort((a, b) => a - b);
+  let best = 0, run = 0;
+  sorted.forEach((d, i) => { run = i && Math.round((d - sorted[i - 1]) / day) === 1 ? run + 1 : 1; best = Math.max(best, run); });
+  out.streak = cur; out.best = best;
+  // Top genres: what you watch, weighted by how much you liked it.
+  const g = {};
+  for (const it of Object.values(s.items)) {
+    if (it.status === 'plan') continue;
+    const w = it.myRating != null ? Math.max(0.5, it.myRating - 4) : 2;
+    for (const x of genresOf(it.id)) g[x] = (g[x] || 0) + w;
+  }
+  out.genres = Object.entries(g).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => k);
+  out.top5 = s.rank.slice(0, 5).map(id => s.items[id]).filter(Boolean);
+  out.watching = Object.values(s.items).filter(i => i.status === 'watching')
+    .map(it => { const seen = Object.keys(it.eps || {}).length, total = episodeTotal(it); return { it, seen, total, left: total ? Math.max(0, total - seen) : null }; })
+    .sort((a, b) => (b.it.updatedAt || 0) - (a.it.updatedAt || 0));
+  return out;
+}
+
+function statsStrip() {
+  if (!Object.keys(state.items).length) return '';
+  const st = computeStats();
+  return `<a class="statstrip" href="#/stats">
+    <span><strong>${fmtHours(st.week)}</strong> this week</span>
+    <span class="dotsep"></span>
+    <span><strong>${st.streak}</strong>-day streak</span>
+    <span class="chev">›</span></a>`;
+}
+
+function viewStats() {
+  const st = computeStats();
+  const any = st.year > 0 || st.days.size > 0;
+  view.innerHTML = `
+    <div class="statgrid">
+      <div class="stat"><div class="lbl">This week</div><div class="big">${fmtHours(st.week)}</div><div class="sub">${st.weekEps} ep${st.weekEps === 1 ? '' : 's'}</div></div>
+      <div class="stat"><div class="lbl">This month</div><div class="big">${fmtHours(st.month)}</div><div class="sub">${st.monthEps} ep${st.monthEps === 1 ? '' : 's'}</div></div>
+      <div class="stat"><div class="lbl">This year</div><div class="big">${fmtHours(st.year)}</div><div class="sub">${st.yearEps} ep${st.yearEps === 1 ? '' : 's'}</div></div>
+      <div class="stat"><div class="lbl">Streak</div><div class="big">${st.streak} day${st.streak === 1 ? '' : 's'}</div><div class="sub">Best: ${st.best}</div></div>
+    </div>
+    ${any ? '' : '<p class="hint">Tick episodes on a show’s page as you watch them, and your hours and streak fill in here.</p>'}
+
+    <h2 class="sec">Currently watching</h2>
+    ${st.watching.length ? `<div class="list">${st.watching.map(w => `<a class="row" href="#/title/${w.it.id}">${posterHTML(w.it.poster, '', w.it.title)}
+      <div class="meta"><div class="name">${esc(w.it.title)}</div>
+      <div class="sub">${w.total ? `Ep ${Math.min(w.seen, w.total)} of ${w.total} · ${w.left ? `${w.left} left` : 'all caught up'}` : `${w.seen} ep${w.seen === 1 ? '' : 's'} watched`}</div>
+      ${w.total ? `<div class="bar"><span style="width:${Math.min(100, Math.round(w.seen / w.total * 100))}%"></span></div>` : ''}</div></a>`).join('')}</div>`
+      : '<p class="hint">Nothing marked as Watching right now.</p>'}
+
+    <h2 class="sec">Top genres</h2>
+    ${st.genres.length ? `<div class="chips flush pad">${st.genres.map((g, i) => `<span class="chipstatic">${i + 1}. ${esc(g)}</span>`).join('')}</div>`
+      : '<p class="hint">Open the For You tab once so the app can look up your genres.</p>'}
+
+    <h2 class="sec">Your top 5</h2>
+    ${st.top5.length ? `<div class="mini pad">${st.top5.map((it, i) => `<a class="mtile" href="#/title/${it.id}"><div class="tposter">${posterHTML(it.poster, 'fill', it.title)}<span class="rk">${i + 1}</span></div><div class="tname">${esc(it.title)}</div></a>`).join('')}</div>`
+      : '<p class="hint">Mark shows as Watched to rank them.</p>'}
+
+    <p class="foot">Hours count episodes you tick and movies you mark Watched, using each show’s episode length.</p>`;
+  // Make sure episode lengths and genres are known, then redraw once.
+  const need = Object.values(state.items).filter(it => { if (it.status === 'plan') return false; const c = alCacheGet(it.id); return !(c && (c.m === null || (c.m && c.m.v === 2))); });
+  if (need.length && !viewStats.loading) {
+    viewStats.loading = true;
+    matchLibrary(need).catch(() => {}).finally(() => { viewStats.loading = false; if (parseRoute().name === 'stats') viewStats(); });
+  }
+}
+
 /* ---------------- For You (AniList) ----------------
    Recommendations come from AniList's free public API (no key). Each library
    title is matched on AniList by name; its genres and fan recommendations are
@@ -1323,7 +1444,7 @@ function onImportFile(e) {
 const AL_API = 'https://graphql.anilist.co';
 const AL_TTL = 7 * 24 * 60 * 60 * 1000;
 const AL_GENRES = ['Action', 'Adventure', 'Comedy', 'Drama', 'Fantasy', 'Horror', 'Mahou Shoujo', 'Mecha', 'Music', 'Mystery', 'Psychological', 'Romance', 'Sci-Fi', 'Slice of Life', 'Sports', 'Supernatural', 'Thriller'];
-const AL_FIELDS = 'id title { romaji english } genres averageScore seasonYear format coverImage { large }';
+const AL_FIELDS = 'id title { romaji english } genres averageScore seasonYear format episodes duration coverImage { large }';
 const disc = { key: '', loading: false, error: '', picks: [], genres: [], pick: '', browse: '', browseList: null, browseErr: '', browseLoading: false, trending: null };
 const alMem = new Map();
 
@@ -1361,25 +1482,28 @@ async function matchLibrary(items) {
   const todo = [];
   for (const it of items) {
     const c = alCacheGet(it.id);
-    if (c) out[it.id] = c.m; else todo.push(it);
+    // Older cache entries could be a short spin-off with the same name; look those up again once.
+    if (c && (c.m === null || c.m.v === 2)) out[it.id] = c.m; else todo.push(it);
   }
-  for (let i = 0; i < todo.length; i += 10) {
-    const chunk = todo.slice(i, i + 10);
+  for (let i = 0; i < todo.length; i += 6) {
+    const chunk = todo.slice(i, i + 6);
     const vars = {}, defs = [], parts = [];
     chunk.forEach((it, k) => {
       vars['s' + k] = it.title;
       defs.push(`$s${k}: String`);
       // Page(...) returns an empty list for an unknown title; Media(...) would fail the whole batch.
-      parts.push(`a${k}: Page(perPage: 1) { media(search: $s${k}, type: ANIME) { ${AL_FIELDS} recommendations(sort: RATING_DESC, perPage: 10) { nodes { rating mediaRecommendation { ${AL_FIELDS} isAdult } } } } }`);
+      // Several entries can share a name (minis, specials): take the most popular of the top matches.
+      const fmt = it.type === 'movie' ? '[MOVIE]' : '[TV, TV_SHORT, ONA, OVA]';
+      parts.push(`a${k}: Page(perPage: 4) { media(search: $s${k}, type: ANIME, format_in: ${fmt}) { popularity ${AL_FIELDS} recommendations(sort: RATING_DESC, perPage: 10) { nodes { rating mediaRecommendation { ${AL_FIELDS} isAdult } } } } }`);
     });
     let data;
     try { data = await al(`query(${defs.join(', ')}) { ${parts.join(' ')} }`, vars); }
     catch (err) { if (Object.keys(out).length) break; throw err; }
     chunk.forEach((it, k) => {
       const pg = data['a' + k];
-      const m = (pg && pg.media && pg.media[0]) || null;
+      const m = (pg && pg.media && pg.media.slice().sort((p, q) => (q.popularity || 0) - (p.popularity || 0))[0]) || null;
       const slim = m && {
-        id: m.id, title: m.title, genres: m.genres || [],
+        v: 2, id: m.id, title: m.title, genres: m.genres || [], episodes: m.episodes || 0, duration: m.duration || 0,
         recs: ((m.recommendations && m.recommendations.nodes) || [])
           .filter(n => n.mediaRecommendation && !n.mediaRecommendation.isAdult)
           .map(n => ({ rating: n.rating || 0, m: { ...n.mediaRecommendation, isAdult: undefined } })),
@@ -1692,7 +1816,9 @@ function profileOf(s) {
   const activity = Object.values(s.items).filter(it => !(it.importedAt && (it.updatedAt || 0) - it.importedAt < 60000)).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 15)
     .map(it => ({ ...card(it), status: it.status, at: it.updatedAt || it.addedAt }));
   const recs = (s.sent || []).slice(-30);
-  return { app: 'anilog-profile', version: 1, name: s.name || syncCfg.login || 'AniLog user', top5, watching, activity, recs,
+  const st = computeStats(s);
+  const stats = { week: Math.round(st.week), month: Math.round(st.month), year: Math.round(st.year), streak: st.streak, genres: st.genres };
+  return { app: 'anilog-profile', version: 1, name: s.name || syncCfg.login || 'AniLog user', top5, watching, activity, recs, stats,
     watchedCount: Object.values(s.items).filter(i => i.status === 'watched').length };
 }
 
@@ -1749,7 +1875,10 @@ async function fetchFriend(code) {
     .map(c => ({ ...clean([c])[0], status: c.status, at: Number(c.at) || 0 }));
   const recs = (Array.isArray(p.recs) ? p.recs : []).filter(r => r && /^tt\d+$/.test(r.id) && typeof r.to === 'string').slice(-30)
     .map(r => ({ to: r.to, id: r.id, title: String(r.title || ''), year: String(r.year || ''), poster: cleanPoster(r.poster), at: Number(r.at) || 0 }));
-  return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching), activity, recs,
+  const ps = p.stats && typeof p.stats === 'object' ? p.stats : null;
+  const stats = ps ? { week: Number(ps.week) || 0, month: Number(ps.month) || 0, year: Number(ps.year) || 0, streak: Number(ps.streak) || 0,
+    genres: (Array.isArray(ps.genres) ? ps.genres : []).filter(g => typeof g === 'string').slice(0, 3) } : null;
+  return { name: String(p.name || 'Friend').slice(0, 40), top5: clean(p.top5).slice(0, 5), watching: clean(p.watching), activity, recs, stats,
     watchedCount: Number(p.watchedCount) || 0, updatedAt: Number(p.updatedAt) || 0 };
 }
 
@@ -1831,7 +1960,8 @@ function drawFriends() {
     const p = d.p;
     const head = `<div class="fhead"><div class="avatar" style="--h:${hue(f.code)}">${initials(p ? p.name : f.name) || '?'}</div>
       <div class="meta"><div class="name">${esc(p ? p.name : f.name || 'Friend')}</div>
-      <div class="sub">${p ? `${p.watchedCount} watched${p.updatedAt ? ' · updated ' + ago(p.updatedAt) : ''}` : d.err ? '' : 'Loading…'}</div></div>
+      <div class="sub">${p ? `${p.watchedCount} watched${p.updatedAt ? ' · updated ' + ago(p.updatedAt) : ''}` : d.err ? '' : 'Loading…'}</div>
+      ${p && p.stats ? `<div class="sub fstats">${fmtHours(p.stats.week)} this week · ${p.stats.streak}-day streak${p.stats.genres.length ? ' · loves ' + esc(p.stats.genres.join(', ')) : ''}</div>` : ''}</div>
       <button type="button" class="link danger" data-unfriend="${f.code}">Remove</button></div>`;
     const err = d.err ? `<p class="sub bad">${esc(d.err)}${p ? ' Showing the last saved copy.' : ''}</p>` : '';
     const body = p ? `
