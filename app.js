@@ -3949,12 +3949,14 @@ async function vizFromGist(gist) {
   const byName = new Map(Object.values(state.items).filter(isManga).map(i => [normTitle(i.title), i.id]));
   let added = 0, moved = 0;
   for (const e of data.s) {
-    const ch = Math.round(Number(e.ch) || 0);
+    let ch = Math.round(Number(e.ch) || 0);
     if (!e.id || ch < 1) continue;
     let id = 'mg' + e.id;
     if (!state.items[id]) id = byName.get(normTitle(e.n)) || byName.get(normTitle(e.t)) || id;
     let it = state.items[id];
     const ts = Date.parse(e.ts) || Date.now();
+    const total = (it && it.chTotal) || e.c || 0;
+    if (total && ch > total) ch = total; // VIZ numbers some side stories on from the main series (Naruto 700+)
     if (!it) {
       if (state.deleted && state.deleted[id] && state.deleted[id] >= ts) continue; // you removed it after reading
       it = state.items[id] = { id, title: e.n || e.t || 'Untitled', year: e.y ? String(e.y) : '', poster: e.p || '', type: 'manga', imdbRating: 'N/A',

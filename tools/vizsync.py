@@ -159,13 +159,16 @@ def main():
     for h in sorted(hist, key=lambda x: x['ts'], reverse=True):
         old = known.get(h['v'])
         e = {k: old[k] for k in ('t', 'id', 'p', 'n', 'y', 'c') if old and k in old} if old else {}
-        if not old or 'id' not in old:
+        if not old or not old.get('id'):
             if looked >= 40:  # the rest gets matched next run
                 continue
             looked += 1
             e['t'] = series_title(h['v'])
-            m = anilist(e['t'])
-            time.sleep(1)
+            m = None
+            for q in dict.fromkeys([e['t'], *[x.strip() for x in re.split(r'--|—|:', e['t'])[::-1] if len(x.strip()) > 3]]):
+                m = anilist(q)
+                time.sleep(1)
+                if m: break
             if m:
                 e.update({'id': m['id'], 'p': (m.get('coverImage') or {}).get('large') or '',
                           'n': (m.get('title') or {}).get('english') or (m.get('title') or {}).get('romaji') or e['t'],
