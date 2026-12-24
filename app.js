@@ -1775,7 +1775,7 @@ function viewSettings() {
 
     <section class="card">
       <h3>Crunchyroll</h3>
-      <p class="sub">${CR_GIST && localStorage.getItem(CRASK_KEY) === 'yes' ? `<strong>Automatic.</strong> Episodes you finish on Crunchyroll get ticked here by themselves${syncCfg.crAt ? `. Last new episode ${ago(syncCfg.crAt)}` : ''}.` : 'Copy your watch history with the Chrome extension (<strong>Copy watch history</strong>) and paste it here. Finished episodes get ticked.'}</p>
+      <p class="sub" id="crline">${crLine() || 'Copy your watch history with the Chrome extension (<strong>Copy watch history</strong>) and paste it here. Finished episodes get ticked.'}</p>
       <div class="btnrow"><button type="button" class="btn" id="crpaste">Paste from Crunchyroll</button><label class="btn ghost filelabel">Choose file<input type="file" id="crfile" accept=".json,application/json"></label></div>
       <div id="crbox"></div>
       <div id="crlog"></div>
@@ -3634,12 +3634,18 @@ async function crAutoCheck(force = false) {
     const r = await fetch(`https://gist.githubusercontent.com/${CR_GIST}/raw/${CR_GFILE}?t=${Date.now()}`, { cache: 'no-store' });
     if (!r.ok) return;
     const text = await r.text();
-    let at = 0;
-    try { at = JSON.parse(text).at || 0; } catch {}
+    let at = 0, checked = 0;
+    try { const d = JSON.parse(text); at = d.at || 0; checked = d.checked || 0; } catch {}
+    if (checked > (syncCfg.crChecked || 0)) { syncCfg.crChecked = checked; saveSyncCfg(); drawCrLine(); }
     if (!at || at <= (syncCfg.crAt || 0)) return;
     if (await importCrunchyroll(text)) { syncCfg.crAt = at; saveSyncCfg(); }
   } catch {}
 }
+function crLine() {
+  if (!CR_GIST || localStorage.getItem(CRASK_KEY) !== 'yes') return '';
+  return `<strong>Automatic.</strong> Episodes you finish on Crunchyroll get ticked here by themselves.<br>Last synced with Crunchyroll: ${syncCfg.crChecked ? ago(syncCfg.crChecked) : 'not yet'}.`;
+}
+function drawCrLine() { const el = document.getElementById('crline'); if (el) el.innerHTML = crLine(); }
 setTimeout(() => crAutoCheck(), 2500);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') crAutoCheck(); });
 

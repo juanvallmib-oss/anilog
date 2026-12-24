@@ -168,11 +168,11 @@ def main():
         old = next((y for y in prev.get('s') or [] if y['t'] == x['t']), None)
         if old: x['st'] = (old.get('st') or []) + [t for t in x['st'] if t not in (old.get('st') or [])][:6 - len(old.get('st') or [])]
     changed = sig(s_out) != sig(prev.get('s') or [])
-    if changed or not prev.get('s'):
-        now = int(time.time() * 1000)
-        out = {'app': 'anilog-cr', 'v': 1, 'auto': True, 'signedIn': True, 'at': now if changed else prev.get('at', now),
-               'dev': device, 'kf': secret_fp, 'k': seal(key, new_rt) if new_rt else None, 's': s_out}
-        gh('/gists/' + gid, gtoken, {'files': {OUT_FILE: {'content': json.dumps(out, separators=(',', ':'))}}}, 'PATCH')
+    # Saved every run: 'checked' is when we last read Crunchyroll (shown in the app), 'at' when episodes last changed.
+    now = int(time.time() * 1000)
+    out = {'app': 'anilog-cr', 'v': 1, 'auto': True, 'signedIn': True, 'at': now if changed else prev.get('at', now), 'checked': now,
+           'dev': device, 'kf': secret_fp, 'k': seal(key, new_rt) if new_rt else None, 's': s_out}
+    gh('/gists/' + gid, gtoken, {'files': {OUT_FILE: {'content': json.dumps(out, separators=(',', ':'))}}}, 'PATCH')
     print(f"read {len(got)} history entries; {sum(len(x['e']) for x in s_out)} episodes across {len(s_out)} shows; changed={changed}")
 
 
