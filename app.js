@@ -14,9 +14,12 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
-const APP_VERSION = '2.2';
+const APP_VERSION = '2.3';
 const SEEN_KEY = 'anilog.seenversion';
 const PATCH_NOTES = [
+  { v: '2.3', date: 'Dec 24, 2026', fixed: [
+      'The duplicate finder catches more Japanese/English pairs, even when the Japanese title is spelled differently (like Toumei and Tomei).',
+    ] },
   { v: '2.2', date: 'Dec 24, 2026', fixed: [
       'This What’s new screen now stays put until you tap Got it: the app behind it can’t scroll or be tapped.',
     ] },
@@ -1686,10 +1689,10 @@ function findDuplicates() {
     }
   }
   // Same AniList show, or any matching English/romaji title; same kind, and not years apart (remakes keep their own entry).
-  const byKey = new Map();
+  const byKey = new Map(), alNames = alTitlesGet();
   for (const it of items) {
     const kind = it.type === 'movie' ? 'm' : 's';
-    const { alId, names } = dupKeys(it);
+    const { alId, names } = dupKeys(it, alNames);
     const keys = [...(alId ? ['id:' + alId] : []), ...names.map(n => 'n:' + n)].map(k => kind + '|' + k);
     for (const k of keys) {
       const o = byKey.get(k);
@@ -1701,22 +1704,38 @@ function findDuplicates() {
   }
   return pairs;
 }
-// AniList id and every known title of a library show (titles from the AniList lookup For You also uses).
-function dupKeys(it) {
+// Romaji is spelled more than one way (Toumei/Tomei, Game wo/Game o, Shōnen/Shounen/Shonen): compare a smoothed form.
+const romajiKey = t => String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+  .replace(/\bwo\b/g, 'o').replace(/ou/g, 'o').replace(/oo/g, 'o').replace(/uu/g, 'u').replace(/[^\p{L}\p{N}]+/gu, '');
+const AL_TITLES_KEY = CACHE_PREFIX + 'dupnames';
+function alTitlesGet() { try { return JSON.parse(localStorage.getItem(AL_TITLES_KEY)) || {}; } catch { return {}; } }
+// AniList id and every known title of a library show.
+function dupKeys(it, alNames = alTitlesGet()) {
   const c = alCacheGet(it.id), m = c && c.m;
   const own = it.id.startsWith('al') ? Number(it.id.slice(2)) : null;
   const names = [it.title];
   if (m && m.title && (!own || m.id === own)) names.push(m.title.english, m.title.romaji);
-  return { alId: own || (m && m.id) || null, names: [...new Set(names.map(normTitle).filter(n => n.length >= 2))] };
+  if (own && alNames[own]) names.push(...alNames[own]);
+  return { alId: own || (m && m.id) || null, names: [...new Set(names.map(romajiKey).filter(n => n.length >= 2))] };
 }
-// Library looks up shows AniList hasn't been asked about yet, then shows the duplicates line if it finds any.
+// Library fills in what the duplicate check needs: AniList lookups for shows not matched yet, and the
+// exact English/romaji titles of AniList-only entries (by id, no search). Then it redraws the duplicates line.
 let dupFilling = false;
 async function dupFill() {
   if (dupFilling) return;
-  const todo = Object.values(state.items).filter(i => !isManga(i) && !alCacheGet(i.id));
-  if (!todo.length) return;
   dupFilling = true;
-  try { await matchLibrary(todo.slice(0, 60)); } catch {}
+  try {
+    const all = Object.values(state.items).filter(i => !isManga(i));
+    const names = alTitlesGet();
+    const ids = all.filter(i => i.id.startsWith('al') && !names[i.id.slice(2)]).map(i => Number(i.id.slice(2))).filter(Boolean);
+    for (let k = 0; k < ids.length; k += 50) {
+      const r = await al(`query($ids: [Int]) { Page(perPage: 50) { media(id_in: $ids) { id title { english romaji } synonyms } } }`, { ids: ids.slice(k, k + 50) });
+      for (const m of r.Page.media) names[m.id] = [m.title.english, m.title.romaji, ...(m.synonyms || []).filter(x => /^[\x20-\x7e]+$/.test(x))].filter(Boolean);
+    }
+    if (ids.length) try { localStorage.setItem(AL_TITLES_KEY, JSON.stringify(names)); } catch {}
+    const todo = all.filter(i => !alCacheGet(i.id));
+    if (todo.length) await matchLibrary(todo.slice(0, 60));
+  } catch {}
   dupFilling = false;
   const slot = document.getElementById('dupslot');
   if (slot) slot.innerHTML = dupLine();
@@ -1791,7 +1810,7 @@ function trimCache() {
       if (!k || !k.startsWith(CACHE_PREFIX)) continue;
       const name = k.slice(CACHE_PREFIX.length);
       if (name.startsWith('almap.')) { old.push(k); continue; } // replaced by almap2
-      if (/^(almap2|friend)\./.test(name)) continue;           // tiny, or needed for Friends
+      if (/^(almap2\.|friend\.|dupnames$)/.test(name)) continue; // tiny, or needed for Friends / duplicates
       const id = name.replace(/^(al|aldetail|air)\./, '');
       if (keep.has(id) && !name.startsWith('air.')) continue;
       let t = 0;
