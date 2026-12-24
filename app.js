@@ -14,6 +14,37 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
+const APP_VERSION = '1.7';
+const SEEN_KEY = 'anilog.seenversion';
+const PATCH_NOTES = [
+  { v: '1.7', date: 'Dec 24, 2026', fixed: [
+      'For You no longer crashes on some iPhones when you scroll down.',
+      'The “What should I watch?” box looks right again in both looks.',
+      '“Something new” works again instead of saying it couldn’t find anything.',
+    ], added: [
+      'Crunchyroll “Sync now” gets your latest episodes right away instead of waiting for the next automatic check.',
+      'Patch notes (this screen). Your version is at the bottom of Settings; tap it to see these again.',
+    ] },
+  { v: '1.6', date: 'Dec 23, 2026', fixed: [
+      'Library no longer zooms in or slides sideways on iPhone.',
+      'Anime/Manga tabs aren’t squished anymore; Genre and Sort are small menus beside them.',
+    ], added: [
+      'New minimal look is the default. Switch back in Settings → Appearance.',
+      'Manga: chapter counter, chapters left, latest chapters update by themselves, and manga stats.',
+      'Watch order for a whole franchise, in release order with your progress ticked.',
+      'Up next row on Library with air times and a “Today” label.',
+      'Crunchyroll: bring in your watch history and finished episodes get ticked.',
+    ] },
+  { v: '1.5', date: 'Dec 22, 2026', fixed: [
+      'Tapping a show no longer opens a different show.',
+      'Stats covers stop flickering on big libraries.',
+    ], added: [
+      'Friends: notes that float around the poster, hearts on notes, recommend a show to a friend.',
+      'Friend profiles with everything they’ve watched, plus a Friends card on show pages.',
+      'Stats: hours this week, month and year, streak, top genres.',
+      '“Wrong show?” link to fix a bad match.',
+    ] },
+];
 const CR_GIST = document.documentElement.dataset.crgist || '', CR_GFILE = document.documentElement.dataset.crfile || '';
 // Minimal look is the default; Settings → Appearance can switch back to the original look.
 let MIN = true;
@@ -1801,8 +1832,9 @@ function viewSettings() {
       <div class="btnrow"><button type="button" class="btn ghost" id="clearcache">Clear cache</button></div>
     </section>
 
-    <p class="foot">${items.length} titles · ${items.filter(i => i.status === 'watched').length} watched</p>`;
+    <p class="foot">${items.length} titles · ${items.filter(i => i.status === 'watched').length} watched<br><button type="button" class="link" id="patchnotes">AniLog ${APP_VERSION} · What’s new</button></p>`;
 
+  $('#patchnotes').addEventListener('click', showPatchNotes);
   const keyInput = $('#key');
   const status = $('#keystatus');
   const mt = $('#mintoggle');
@@ -3625,6 +3657,40 @@ function crAsk() {
 }
 try {
   if (document.documentElement.dataset.crask && !localStorage.getItem(CRASK_KEY)) setTimeout(crAsk, 800);
+} catch {}
+
+/* ---------------- patch notes ----------------
+   Bump APP_VERSION and add an entry at the top of PATCH_NOTES on every release:
+   everyone sees the new notes once, the next time they open the app. */
+function notesHTML(n) {
+  const list = (label, xs) => xs && xs.length ? `<div class="pnlabel">${label}</div><ul>${xs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  return `<div class="pnver"><strong>Version ${esc(n.v)}</strong><span>${esc(n.date)}</span></div>${list('New', n.added)}${list('Fixed', n.fixed)}`;
+}
+function showPatchNotes() {
+  try { localStorage.setItem(SEEN_KEY, APP_VERSION); } catch {}
+  const sheet = document.createElement('div');
+  sheet.className = 'sheetwrap';
+  sheet.innerHTML = `<div class="sheet patchnotes" role="dialog" aria-label="What’s new">
+    <div class="grab"></div>
+    <h3>What’s new</h3>
+    <div class="pnbody">${notesHTML(PATCH_NOTES[0])}
+      ${PATCH_NOTES.length > 1 ? `<details><summary>Earlier updates</summary>${PATCH_NOTES.slice(1).map(notesHTML).join('')}</details>` : ''}</div>
+    <div class="btnrow"><button type="button" class="btn" data-close>Got it</button></div>
+  </div>`;
+  document.body.appendChild(sheet);
+  requestAnimationFrame(() => sheet.classList.add('in'));
+  const close = () => { sheet.classList.remove('in'); setTimeout(() => sheet.remove(), 220); };
+  sheet.addEventListener('click', e => { if (e.target === sheet || e.target.closest('[data-close]')) close(); });
+}
+try {
+  const seen = localStorage.getItem(SEEN_KEY);
+  const newUser = !Object.keys(state.items).length && !syncCfg.token;
+  if (newUser && !seen) localStorage.setItem(SEEN_KEY, APP_VERSION);
+  // Wait for the Crunchyroll question on Alex's first open, if it's showing.
+  else if (seen !== APP_VERSION) setTimeout(function tryShow() {
+    if (document.querySelector('.sheetwrap')) return setTimeout(tryShow, 1500);
+    showPatchNotes();
+  }, 1200);
 } catch {}
 
 // Automatic Crunchyroll for a page with data-crgist ("owner/gistid") and data-crfile: a GitHub job

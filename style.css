@@ -835,3 +835,17 @@ html.min #view select { border: 0; background-color: transparent; color: var(--m
 /* iPhone zooms into any text box or menu under 16px when tapped, then the page drifts sideways.
    Last in the file so it beats the smaller sizes above. */
 input:not(.stepper input), select, textarea { font-size: 16px !important; }
+
+/* patch notes */
+.patchnotes { max-height: 82vh; display: flex; flex-direction: column; }
+.patchnotes h3 { margin: 4px 0 10px; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.pnbody { overflow-y: auto; -webkit-overflow-scrolling: touch; min-height: 0; }
+.pnver { display: flex; justify-content: space-between; align-items: baseline; margin: 6px 0 4px; font-size: 15px; }
+.pnver span { color: var(--muted); font-size: 13px; }
+.pnlabel { margin-top: 10px; color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; }
+.pnbody ul { margin: 4px 0 6px; padding-left: 18px; font-size: 14.5px; line-height: 1.4; }
+.pnbody li { margin: 5px 0; }
+.pnbody details { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.pnbody summary { color: var(--muted); font-size: 14px; cursor: pointer; }
+.patchnotes .btnrow { margin-top: 14px; }
+.patchnotes .btnrow .btn { flex: 1; }
