@@ -177,7 +177,7 @@ def main():
                 e['id'] = 0
         out.append({'v': h['v'], **e, 'ch': h['ch'], 'ts': h['ts']})
 
-    changed = [(e['v'], e['ch']) for e in out] != [(e['v'], e['ch']) for e in prev.get('s', []) if isinstance(e, dict)]
+    changed = [(e['v'], e['ch'], e.get('id')) for e in out] != [(e['v'], e['ch'], e.get('id')) for e in prev.get('s', []) if isinstance(e, dict)]
     now = int(time.time() * 1000)
     data = {'app': 'anilog-viz', 'v': 1, 'at': now if changed else prev.get('at', now), 'checked': now, 's': out}
     gh('/gists/' + gid, gtoken, {'files': {OUT_FILE: {'content': json.dumps(data, separators=(',', ':'))}}}, 'PATCH')
