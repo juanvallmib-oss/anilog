@@ -1,4 +1,4 @@
-const CACHE = 'anilog-v73';
+const CACHE = 'anilog-v74';
 const SHELL = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest',
   './icons/dagger-180.png', './icons/dagger-192.png', './icons/dagger-512.png'];
 

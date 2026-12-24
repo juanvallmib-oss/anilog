@@ -834,7 +834,7 @@ input:not(.stepper input), select, textarea { font-size: 16px !important; }
 /* patch notes */
 .patchnotes { max-height: 82vh; display: flex; flex-direction: column; }
 .patchnotes h3 { margin: 4px 0 10px; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
-.pnbody { overflow-y: auto; -webkit-overflow-scrolling: touch; min-height: 0; }
+.pnbody { overflow-y: auto; -webkit-overflow-scrolling: touch; min-height: 0; overscroll-behavior: contain; }
 .pnver { display: flex; justify-content: space-between; align-items: baseline; margin: 6px 0 4px; font-size: 15px; }
 .pnver span { color: var(--muted); font-size: 13px; }
 .pnlabel { margin-top: 10px; color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; }
@@ -859,3 +859,10 @@ input:not(.stepper input), select, textarea { font-size: 16px !important; }
 .dupacts .btn { padding: 6px 14px; font-size: 13px; }
 .dupsheet .btnrow { margin-top: 12px; }
 .dupsheet .btnrow .btn { flex: 1; }
+
+/* blocking modal (patch notes) */
+.sheetwrap.blocking { touch-action: none; overscroll-behavior: contain; }
+.sheetwrap.blocking.in { background: rgba(0, 0, 0, 0.72); }
+.sheetwrap.blocking .pnbody { touch-action: pan-y; }
+.sheetwrap.blocking .sheet { padding-top: 18px; }
+html.locked, html.locked body { overscroll-behavior: none; }

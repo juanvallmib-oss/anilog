@@ -14,9 +14,12 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
-const APP_VERSION = '2.1';
+const APP_VERSION = '2.2';
 const SEEN_KEY = 'anilog.seenversion';
 const PATCH_NOTES = [
+  { v: '2.2', date: 'Dec 24, 2026', fixed: [
+      'This What’s new screen now stays put until you tap Got it: the app behind it can’t scroll or be tapped.',
+    ] },
   { v: '2.1', date: 'Dec 24, 2026', fixed: [
       'The duplicate finder now catches a show saved under its Japanese name and its English name (like Shingeki no Kyojin and Attack on Titan).',
     ] },
@@ -3735,7 +3738,7 @@ function ptrShow(d) {
 }
 document.addEventListener('touchstart', e => {
   const name = parseRoute().name;
-  if (ptrBusy || (name !== 'friends' && name !== 'discover') || window.scrollY > 0 || e.touches.length !== 1) { ptrStart = null; return; }
+  if (ptrBusy || document.documentElement.classList.contains('locked') || (name !== 'friends' && name !== 'discover') || window.scrollY > 0 || e.touches.length !== 1) { ptrStart = null; return; }
   ptrStart = { x: e.touches[0].clientX, y: e.touches[0].clientY };
   ptrDist = 0;
 }, { passive: true });
@@ -3829,21 +3832,40 @@ function notesHTML(n) {
   const list = (label, xs) => xs && xs.length ? `<div class="pnlabel">${label}</div><ul>${xs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
   return `<div class="pnver"><strong>Version ${esc(n.v)}</strong><span>${esc(n.date)}</span></div>${list('New', n.added)}${list('Fixed', n.fixed)}`;
 }
+// Blocking: the page behind can't scroll or be tapped until "Got it".
 function showPatchNotes() {
   try { localStorage.setItem(SEEN_KEY, APP_VERSION); } catch {}
   const sheet = document.createElement('div');
-  sheet.className = 'sheetwrap';
-  sheet.innerHTML = `<div class="sheet patchnotes" role="dialog" aria-label="What’s new">
-    <div class="grab"></div>
+  sheet.className = 'sheetwrap blocking';
+  sheet.innerHTML = `<div class="sheet patchnotes" role="dialog" aria-modal="true" aria-label="What’s new">
     <h3>What’s new</h3>
     <div class="pnbody">${notesHTML(PATCH_NOTES[0])}
       ${PATCH_NOTES.length > 1 ? `<details><summary>Earlier updates</summary>${PATCH_NOTES.slice(1).map(notesHTML).join('')}</details>` : ''}</div>
     <div class="btnrow"><button type="button" class="btn" data-close>Got it</button></div>
   </div>`;
-  document.body.appendChild(sheet);
-  requestAnimationFrame(() => sheet.classList.add('in'));
-  const close = () => { sheet.classList.remove('in'); setTimeout(() => sheet.remove(), 220); };
-  sheet.addEventListener('click', e => { if (e.target === sheet || e.target.closest('[data-close]')) close(); });
+  // Freeze the page where it is (iPhone ignores overflow:hidden on its own) and make everything else inert.
+  const y = window.scrollY, body = document.body;
+  const behind = [...body.children].filter(el => !el.hasAttribute('inert'));
+  behind.forEach(el => el.setAttribute('inert', ''));
+  document.documentElement.classList.add('locked');
+  Object.assign(body.style, { position: 'fixed', top: -y + 'px', left: '0', right: '0', overflow: 'hidden' });
+  body.appendChild(sheet);
+  // Only the notes list may scroll; drags anywhere else do nothing.
+  sheet.addEventListener('touchmove', e => {
+    const list = e.target.closest('.pnbody');
+    if (!list || list.scrollHeight <= list.clientHeight) e.preventDefault();
+  }, { passive: false });
+  sheet.addEventListener('wheel', e => { if (!e.target.closest('.pnbody')) e.preventDefault(); }, { passive: false });
+  const btn = sheet.querySelector('[data-close]');
+  requestAnimationFrame(() => { sheet.classList.add('in'); btn.focus({ preventScroll: true }); });
+  btn.addEventListener('click', () => {
+    behind.forEach(el => el.removeAttribute('inert'));
+    document.documentElement.classList.remove('locked');
+    Object.assign(body.style, { position: '', top: '', left: '', right: '', overflow: '' });
+    window.scrollTo(0, y);
+    sheet.classList.remove('in');
+    setTimeout(() => sheet.remove(), 220);
+  });
 }
 try {
   const seen = localStorage.getItem(SEEN_KEY);
