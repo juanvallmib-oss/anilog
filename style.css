@@ -651,11 +651,11 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 .libmode { display: flex; flex: 1 1 100%; }
 .libmode button { flex: 1; padding: 8px 0; font-size: 15px; }
 .picks { display: flex; gap: 14px; margin-left: auto; min-width: 0; }
-.pick { position: relative; display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--muted); font-size: 13px; font-weight: 500; }
-.pick span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
-.pick::after { content: ""; width: 6px; height: 6px; margin: -3px 0 0 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); flex: none; }
+.lpick { position: relative; display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--muted); font-size: 13px; font-weight: 500; }
+.lpick span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 96px; }
+.lpick::after { content: ""; width: 6px; height: 6px; margin: -3px 0 0 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); flex: none; }
 /* the real menu sits on top, invisible, at 16px so iPhone doesn't zoom */
-.pick select { position: absolute; inset: 0; width: 100%; opacity: 0; -webkit-appearance: none; appearance: none; cursor: pointer; }
+.lpick select { position: absolute; inset: 0; width: 100%; opacity: 0; -webkit-appearance: none; appearance: none; cursor: pointer; }
 
 /* manga chapters */
 .chaprow { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -749,7 +749,7 @@ html.min .modesw button { padding: 4px 0; font-size: 13px; font-weight: 500; col
 html.min .modesw button.on { background: none; box-shadow: none; color: var(--muted); }
 html.min .libtop { flex-wrap: nowrap; margin: 2px 16px 16px; }
 html.min .libmode { display: flex; flex: none; gap: 20px; margin: 0; padding: 0; background: none; }
-html.min .pick { color: var(--faint); }
+html.min .lpick { color: var(--faint); }
 html.min .libmode button { flex: none; padding: 2px 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: var(--faint); }
 html.min .libmode button.on { color: var(--text); }
 html.min .toolbar select { border: 0; background: none; padding: 4px 0; color: var(--faint); text-align: right; font-size: 13px; }

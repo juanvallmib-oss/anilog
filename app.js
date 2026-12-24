@@ -631,8 +631,8 @@ function viewLibrary() {
   body.innerHTML = `
     <div class="libtop"><div class="libmode modesw"><button type="button" data-mode="anime" class="${manga ? '' : 'on'}">Anime</button><button type="button" data-mode="manga" class="${manga ? 'on' : ''}">Manga</button></div>
       <span class="picks">
-        ${genres.length ? `<label class="pick"><span>${esc(libGenre || 'Genre')}</span><select id="libgenre" aria-label="Genre"><option value="" data-s="Genre">All genres</option>${genres.map(g => `<option ${g === libGenre ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>` : ''}
-        <label class="pick"><span>${esc((sorts.find(([k]) => k === libSort) || sorts[0])[2])}</span><select id="libsort" aria-label="Sort">${sorts.map(([k, l, sh]) => `<option value="${k}" data-s="${sh}" ${k === libSort ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        ${genres.length ? `<label class="lpick"><span>${esc(libGenre || 'Genre')}</span><select id="libgenre" aria-label="Genre"><option value="" data-s="Genre">All genres</option>${genres.map(g => `<option ${g === libGenre ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>` : ''}
+        <label class="lpick"><span>${esc((sorts.find(([k]) => k === libSort) || sorts[0])[2])}</span><select id="libsort" aria-label="Sort">${sorts.map(([k, l, sh]) => `<option value="${k}" data-s="${sh}" ${k === libSort ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       </span></div>
     ${manga ? mangaStrip() : `${statsStrip()}
     <div id="upnext"></div>`}
@@ -670,7 +670,7 @@ function viewLibrary() {
     drawGrid();
   }));
   // Compact pickers: the visible text follows the menu's choice.
-  body.querySelectorAll('.pick select').forEach(sel => sel.addEventListener('change', () => { const o = sel.selectedOptions[0]; sel.previousElementSibling.textContent = o.dataset.s || o.text; }));
+  body.querySelectorAll('.lpick select').forEach(sel => sel.addEventListener('change', () => { const o = sel.selectedOptions[0]; sel.previousElementSibling.textContent = o.dataset.s || o.text; }));
   $('#libsort').addEventListener('change', e => { libSort = e.target.value; drawGrid(); });
   const gs = $('#libgenre');
   if (gs) gs.addEventListener('change', e => { libGenre = e.target.value; drawGrid(); });
@@ -2419,7 +2419,7 @@ async function randomNew() {
     try {
       const fmt = pickKind === 'movie' ? '[MOVIE]' : pickKind === 'series' ? '[TV, TV_SHORT, ONA]' : '[TV, TV_SHORT, ONA, MOVIE]';
       const page = 1 + Math.floor(Math.random() * 6);
-      const data = await al(`query($g: String, $p: Int) { Page(page: $p, perPage: 50) { media(type: ANIME, isAdult: false, sort: [POPULARITY_DESC], format_in: ${fmt}${pickGenre ? ', genre: $g' : ''}) { ${AL_FIELDS} } } }`, { g: pickGenre || null, p: page });
+      const data = await al(`query($p: Int${pickGenre ? ', $g: String' : ''}) { Page(page: $p, perPage: 50) { media(type: ANIME, isAdult: false, sort: [POPULARITY_DESC], format_in: ${fmt}${pickGenre ? ', genre: $g' : ''}) { ${AL_FIELDS} } } }`, pickGenre ? { g: pickGenre, p: page } : { p: page });
       pool = pool.concat(data.Page.media.filter(fits));
     } catch (err) { toast(err.message); }
     pickBusy = false;
