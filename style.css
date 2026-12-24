@@ -801,11 +801,6 @@ html.min .tick { border-color: rgba(255, 255, 255, 0.2); }
 html.min .tick.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 html.min .bar, html.min .chbar { background: rgba(255, 255, 255, 0.08); }
 
-/* where to watch: plain words with tiny logos */
-html.min .where { gap: 6px 20px; }
-html.min .wlink { background: none; border: 0; padding: 4px 0; font-weight: 500; font-size: 15px; text-decoration: none; }
-html.min .wlink img { width: 16px; height: 16px; padding: 1px; border-radius: 4px; }
-
 /* ranking: thin numbers, no colours */
 html.min .rnum, html.min .rrow:nth-child(-n+3) .rnum { color: var(--faint); font-size: 15px; font-weight: 500; width: 24px; }
 html.min .rrow:nth-child(1) .rnum { color: var(--text); }

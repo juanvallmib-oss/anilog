@@ -14,9 +14,12 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
-const APP_VERSION = '1.8';
+const APP_VERSION = '1.9';
 const SEEN_KEY = 'anilog.seenversion';
 const PATCH_NOTES = [
+  { v: '1.9', date: 'Dec 24, 2026', fixed: [
+      'Where to watch shows the same colored buttons in the minimal look as in the original look.',
+    ] },
   { v: '1.8', date: 'Dec 24, 2026', added: [
       'Robert’s Crunchyroll is connected: episodes he finishes get ticked by themselves.',
     ] },
