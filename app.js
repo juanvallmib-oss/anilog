@@ -645,10 +645,9 @@ function viewLibrary() {
     $('#libgrid').innerHTML = list.length ? `<div class="grid">${list.map(i => tileHTML(`#/title/${i.id}`, {
       poster: i.poster, title: i.title,
       sub: [libSort === 'year' ? i.year : libFilter === 'all' ? stLabel(i) : i.year,
-        isManga(i) && i.status === 'watching' && i.ch ? (chTotalOf(i) ? `${Math.max(0, chTotalOf(i) - i.ch)} left` : `Ch ${i.ch}`) : '',
-        MIN && i.myRating != null ? '★ ' + i.myRating : ''].filter(Boolean).join(' · '),
-      tl: MIN ? '' : num(i.imdbRating) != null ? `<span class="pill ${rClass(num(i.imdbRating))}">${fmt(num(i.imdbRating))}</span>` : '',
-      tr: !MIN && i.myRating != null ? `<span class="you">★ ${i.myRating}</span>` : '',
+        isManga(i) && i.status === 'watching' && i.ch ? (chTotalOf(i) ? `${Math.max(0, chTotalOf(i) - i.ch)} left` : `Ch ${i.ch}`) : ''].filter(Boolean).join(' · '),
+      tl: num(i.imdbRating) != null ? `<span class="pill ${rClass(num(i.imdbRating))}">${fmt(num(i.imdbRating))}</span>` : '',
+      tr: i.myRating != null ? `<span class="you">★ ${i.myRating}</span>` : '',
     })).join('')}</div>` : `<div class="empty"><p>${libGenre ? 'Nothing matches.' : manga && !items.length ? 'No manga yet. Search above to add some.' : 'Nothing in this list yet.'}</p></div>`;
   };
   drawGrid();
