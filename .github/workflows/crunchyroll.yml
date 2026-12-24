@@ -24,4 +24,7 @@ jobs:
           ANILOG_GIST_TOKEN: ${{ secrets.ANILOG_GIST_TOKEN }}
           CR_OUT: crunchyroll.json
           CR_GIST_WITH: anilog-library.json
+          # Robert's profile on your account: his history goes to its own secret gist, read by robert/
+          CR_ALSO_PROFILE: rob
+          CR_ALSO_OUT: anilog-robert-crunchyroll.json
         run: python3 tools/crsync.py
