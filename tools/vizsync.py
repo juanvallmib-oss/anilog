@@ -78,8 +78,8 @@ def fs_value(v):
     return None
 
 
-def read_history(id_token, uid):
-    base = f'https://firestore.googleapis.com/v1/projects/{FB_PROJECT}/databases/(default)/documents/environments/production/users/{uid}/series'
+def read_history(id_token, uid, env='production'):
+    base = f'https://firestore.googleapis.com/v1/projects/{FB_PROJECT}/databases/(default)/documents/environments/{env}/users/{uid}/series'
     out, tok = [], ''
     for _ in range(20):
         d = req(base + '?pageSize=300' + ('&pageToken=' + urllib.parse.quote(tok) if tok else ''), headers={'Authorization': 'Bearer ' + id_token})
@@ -141,7 +141,8 @@ def main():
         import base64
         part = auth['idToken'].split('.')[1]
         uid = json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4))).get('user_id')
-    hist = read_history(auth['idToken'], uid)
+    env, _, uid = str(uid).rpartition('/')  # Firebase uid is "<env>/<viz user id>"
+    hist = read_history(auth['idToken'], uid, env or 'production')
 
     gid = find_gist(gtoken)
     prev = {}
