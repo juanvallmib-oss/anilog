@@ -615,7 +615,8 @@ function viewLibrary() {
   const counts = { all: items.length, watching: 0, watched: 0, plan: 0 };
   items.forEach(i => counts[i.status]++);
   const filters = manga ? [['all', 'All'], ['watching', 'Reading'], ['watched', 'Read'], ['plan', 'Plan']] : [['all', 'All'], ['watching', 'Watching'], ['watched', 'Watched'], ['plan', 'Plan']];
-  const sorts = [['added', 'Recently added'], ['mine', 'My rating'], ['imdb', manga ? 'Score' : 'IMDb rating'], ['title', 'Title'], ['year', 'Year']];
+  // [key, menu text, short text shown on the picker]
+  const sorts = [['added', 'Recently added', 'Recent'], ['mine', 'My rating', 'My rating'], ['imdb', manga ? 'Score' : 'IMDb rating', manga ? 'Score' : 'IMDb'], ['title', 'Title', 'A–Z'], ['year', 'Year', 'Year']];
   const genres = [...new Set(items.flatMap(i => genresOf(i.id)))].sort();
   if (libGenre && !genres.includes(libGenre)) libGenre = '';
 
@@ -628,14 +629,14 @@ function viewLibrary() {
     return;
   }
   body.innerHTML = `
+    <div class="libtop"><div class="libmode modesw"><button type="button" data-mode="anime" class="${manga ? '' : 'on'}">Anime</button><button type="button" data-mode="manga" class="${manga ? 'on' : ''}">Manga</button></div>
+      <span class="picks">
+        ${genres.length ? `<label class="pick"><span>${esc(libGenre || 'Genre')}</span><select id="libgenre" aria-label="Genre"><option value="" data-s="Genre">All genres</option>${genres.map(g => `<option ${g === libGenre ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>` : ''}
+        <label class="pick"><span>${esc((sorts.find(([k]) => k === libSort) || sorts[0])[2])}</span><select id="libsort" aria-label="Sort">${sorts.map(([k, l, sh]) => `<option value="${k}" data-s="${sh}" ${k === libSort ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      </span></div>
     ${manga ? mangaStrip() : `${statsStrip()}
     <div id="upnext"></div>`}
     <div class="seg">${filters.map(([k, l]) => `<button type="button" data-filter="${k}" class="${k === libFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
-    <div class="toolbar"><span class="modesw"><button type="button" data-mode="anime" class="${manga ? '' : 'on'}">Anime</button><button type="button" data-mode="manga" class="${manga ? 'on' : ''}">Manga</button></span>
-      <span class="selects">
-        ${genres.length ? `<select id="libgenre" aria-label="Genre"><option value="">All genres</option>${genres.map(g => `<option ${g === libGenre ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}
-        <select id="libsort" aria-label="Sort">${sorts.map(([k, l]) => `<option value="${k}" ${k === libSort ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      </span></div>
     <div id="libgrid"></div>`;
 
   const drawGrid = () => {
@@ -668,6 +669,8 @@ function viewLibrary() {
     body.querySelectorAll('[data-filter]').forEach(x => x.classList.toggle('on', x === b));
     drawGrid();
   }));
+  // Compact pickers: the visible text follows the menu's choice.
+  body.querySelectorAll('.pick select').forEach(sel => sel.addEventListener('change', () => { const o = sel.selectedOptions[0]; sel.previousElementSibling.textContent = o.dataset.s || o.text; }));
   $('#libsort').addEventListener('change', e => { libSort = e.target.value; drawGrid(); });
   const gs = $('#libgenre');
   if (gs) gs.addEventListener('change', e => { libGenre = e.target.value; drawGrid(); });
@@ -1754,7 +1757,7 @@ function viewSettings() {
     <section class="card">
       <h3>Crunchyroll</h3>
       <p class="sub" id="crline">${crLine() || 'Copy your watch history with the Chrome extension (<strong>Copy watch history</strong>) and paste it here. Finished episodes get ticked.'}</p>
-      <div class="btnrow"><button type="button" class="btn" id="crpaste">Paste from Crunchyroll</button><label class="btn ghost filelabel">Choose file<input type="file" id="crfile" accept=".json,application/json"></label></div>
+      <div class="btnrow">${crConnected() ? '<button type="button" class="btn" id="crsync">Sync now</button>' : ''}<button type="button" class="btn ${crConnected() ? 'ghost' : ''}" id="crpaste">Paste from Crunchyroll</button><label class="btn ghost filelabel">Choose file<input type="file" id="crfile" accept=".json,application/json"></label></div>
       <div id="crbox"></div>
       <div id="crlog"></div>
     </section>
@@ -1849,6 +1852,15 @@ function viewSettings() {
   if (uh) confirmTap(uh, 'Tap again to confirm', () => { const now = Date.now(); for (const h of Object.values(state.hidden)) if (h.on) { h.on = false; h.t = now; } save(); toast('Hidden shows are back'); viewSettings(); });
   $('#alimport').addEventListener('click', () => importAniList($('#aluser').value.trim()));
   $('#malfile').addEventListener('change', importMalFile);
+  const crSyncBtn = $('#crsync');
+  if (crSyncBtn) crSyncBtn.addEventListener('click', async () => {
+    crSyncBtn.disabled = true; crSyncBtn.textContent = 'Syncing…';
+    const before = syncCfg.crChecked || 0;
+    try { await crSyncNow(); } catch {}
+    crSyncBtn.disabled = false; crSyncBtn.textContent = 'Sync now';
+    drawCrLine();
+    toast((syncCfg.crChecked || 0) > before ? 'Synced with Crunchyroll' : 'Up to date');
+  });
   $('#crpaste').addEventListener('click', async () => {
     let text = '';
     try { text = await navigator.clipboard.readText(); } catch {}
@@ -3633,6 +3645,15 @@ async function crFromGist(gist) {
   if (!syncCfg.crOwn || checked > (syncCfg.crChecked || 0)) { syncCfg.crOwn = true; syncCfg.crChecked = Math.max(checked, syncCfg.crChecked || 0); saveSyncCfg(); drawCrLine(); }
   if (!at || at <= (syncCfg.crAt || 0)) return;
   if (await importCrunchyroll(text)) { syncCfg.crAt = at; saveSyncCfg(); }
+}
+function crConnected() {
+  try { return !!syncCfg.crOwn || (!!CR_GIST && localStorage.getItem(CRASK_KEY) === 'yes'); } catch { return !!syncCfg.crOwn; }
+}
+// Re-read the Crunchyroll history now instead of waiting for the next automatic check.
+async function crSyncNow() {
+  if (CR_GIST && localStorage.getItem(CRASK_KEY) === 'yes') { crChecked = 0; await crAutoCheck(true); return true; }
+  if (syncCfg.crOwn && syncCfg.token) { await syncNow({ manual: false }); return true; }
+  return false;
 }
 function crLine() {
   if (!syncCfg.crOwn && (!CR_GIST || localStorage.getItem(CRASK_KEY) !== 'yes')) return '';
