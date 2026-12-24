@@ -1955,6 +1955,7 @@ function viewSettings() {
     ${syncCfg.vizChecked ? `<section class="card">
       <h3>Shonen Jump</h3>
       <p class="sub" id="vizline">${vizLine()}</p>
+      <div class="btnrow"><button type="button" class="btn" id="vizsync">Sync now</button></div>
     </section>` : ''}
 
     <section class="card">
@@ -2048,6 +2049,16 @@ function viewSettings() {
   if (uh) confirmTap(uh, 'Tap again to confirm', () => { const now = Date.now(); for (const h of Object.values(state.hidden)) if (h.on) { h.on = false; h.t = now; } save(); toast('Hidden shows are back'); viewSettings(); });
   $('#alimport').addEventListener('click', () => importAniList($('#aluser').value.trim()));
   $('#malfile').addEventListener('change', importMalFile);
+  const vizBtn = $('#vizsync');
+  if (vizBtn) vizBtn.addEventListener('click', async () => {
+    vizBtn.disabled = true; vizBtn.textContent = 'Starting…';
+    let res = false;
+    try { res = await vizSyncNow(t => { vizBtn.textContent = t; }); } catch {}
+    vizBtn.disabled = false; vizBtn.textContent = 'Sync now';
+    drawVizLine();
+    if (res === 'nokey') { if (crSyncBtn) crKeyBox(); else toast('Needs a GitHub key that can run jobs'); return; }
+    toast(res === 'done' ? 'Synced with Shonen Jump' : res === 'slow' ? 'Still running on GitHub, check back in a minute' : 'Could not reach Shonen Jump');
+  });
   const crSyncBtn = $('#crsync');
   if (crSyncBtn) crSyncBtn.addEventListener('click', async () => {
     crSyncBtn.disabled = true; crSyncBtn.textContent = 'Starting…';
@@ -3978,6 +3989,19 @@ async function vizFromGist(gist) {
     toast(`Shonen Jump: ${[added ? `${added} new manga` : '', moved ? `${moved} updated` : ''].filter(Boolean).join(', ')}`);
   }
 }
+// Sync now for VIZ: start its GitHub job, wait for viz.json to change, bring it in.
+async function vizSyncNow(onStep) {
+  if (!syncCfg.token || !syncCfg.gistId) return false;
+  const start = Date.now();
+  if (!(await crStartJob('viz.yml'))) return 'nokey';
+  if (onStep) onStep('Reading Shonen Jump…');
+  while (Date.now() - start < 180e3) {
+    await new Promise(r => setTimeout(r, 7000));
+    try { await vizFromGist(await gh('/gists/' + syncCfg.gistId)); } catch {}
+    if ((syncCfg.vizChecked || 0) > start - 5000) { await syncNow({ manual: false }); return 'done'; }
+  }
+  return 'slow';
+}
 function vizLine() {
   return syncCfg.vizChecked ? `<strong>Automatic.</strong> Chapters you read on Shonen Jump update your manga by themselves.<br>Last synced with VIZ: ${ago(syncCfg.vizChecked)}.` : '';
 }
@@ -3987,9 +4011,9 @@ function crConnected() {
 }
 // Sync now: start the Crunchyroll job on GitHub, wait for it to finish, then bring in what it read.
 const CR_REPO = 'juanvallmib-oss/anilog';
-async function crStartJob() {
+async function crStartJob(wf = 'crunchyroll.yml') {
   for (const k of [syncCfg.crKey, syncCfg.token].filter(Boolean)) {
-    try { await gh(`/repos/${CR_REPO}/actions/workflows/crunchyroll.yml/dispatches`, { method: 'POST', body: JSON.stringify({ ref: 'main' }) }, k); return true; }
+    try { await gh(`/repos/${CR_REPO}/actions/workflows/${wf}/dispatches`, { method: 'POST', body: JSON.stringify({ ref: 'main' }) }, k); return true; }
     catch (e) { if (e.kind === 'network') throw e; }
   }
   return false;
