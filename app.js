@@ -14,9 +14,12 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
-const APP_VERSION = '2.0';
+const APP_VERSION = '2.1';
 const SEEN_KEY = 'anilog.seenversion';
 const PATCH_NOTES = [
+  { v: '2.1', date: 'Dec 24, 2026', fixed: [
+      'The duplicate finder now catches a show saved under its Japanese name and its English name (like Shingeki no Kyojin and Attack on Titan).',
+    ] },
   { v: '2.0', date: 'Dec 24, 2026', added: [
       'Crunchyroll watchlist: shows you add to your watchlist on Crunchyroll show up in Plan to watch by themselves.',
       'Duplicate finder: if a show is in your library twice, Library says so. Tap Review to merge them, keeping episodes, rating, note and ranking spot from both.',
@@ -675,13 +678,13 @@ function viewLibrary() {
         ${genres.length ? `<label class="lpick"><span>${esc(libGenre || 'Genre')}</span><select id="libgenre" aria-label="Genre"><option value="" data-s="Genre">All genres</option>${genres.map(g => `<option ${g === libGenre ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>` : ''}
         <label class="lpick"><span>${esc((sorts.find(([k]) => k === libSort) || sorts[0])[2])}</span><select id="libsort" aria-label="Sort">${sorts.map(([k, l, sh]) => `<option value="${k}" data-s="${sh}" ${k === libSort ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       </span></div>
-    ${manga ? mangaStrip() : `${statsStrip()}${dupLine()}
+    ${manga ? mangaStrip() : `${statsStrip()}<div id="dupslot">${dupLine()}</div>
     <div id="upnext"></div>`}
     <div class="seg">${filters.map(([k, l]) => `<button type="button" data-filter="${k}" class="${k === libFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
     <div id="libgrid"></div>`;
 
-  const dupBtn = $('#dupopen');
-  if (dupBtn) dupBtn.addEventListener('click', openDuplicates);
+  const dupSlot = $('#dupslot');
+  if (dupSlot) { dupSlot.addEventListener('click', e => { if (e.target.closest('#dupopen')) openDuplicates(); }); setTimeout(dupFill, 2500); }
   const drawGrid = () => {
     let list = libFilter === 'all' ? items : items.filter(i => i.status === libFilter);
     if (libGenre) list = list.filter(i => genresOf(i.id).includes(libGenre));
@@ -1679,18 +1682,41 @@ function findDuplicates() {
       try { const c = JSON.parse(ls('aldetail.' + it.id)); if (c && c.x && c.x.alId) add(it, state.items['al' + c.x.alId]); } catch {}
     }
   }
-  // Same name, same kind, and not years apart (remakes keep their own entry).
-  const byName = new Map();
+  // Same AniList show, or any matching English/romaji title; same kind, and not years apart (remakes keep their own entry).
+  const byKey = new Map();
   for (const it of items) {
-    const n = normTitle(it.title);
-    if (n.length < 2) continue;
-    const k = n + '|' + (it.type === 'movie' ? 'm' : 's');
-    const o = byName.get(k);
-    if (!o) { byName.set(k, it); continue; }
-    const y1 = yearOf(o), y2 = yearOf(it);
-    if (!(y1 && y2 && Math.abs(y1 - y2) > 1)) add(o, it);
+    const kind = it.type === 'movie' ? 'm' : 's';
+    const { alId, names } = dupKeys(it);
+    const keys = [...(alId ? ['id:' + alId] : []), ...names.map(n => 'n:' + n)].map(k => kind + '|' + k);
+    for (const k of keys) {
+      const o = byKey.get(k);
+      if (!o) { byKey.set(k, it); continue; }
+      if (o === it) continue;
+      const y1 = yearOf(o), y2 = yearOf(it);
+      if (k.includes('|id:') || !(y1 && y2 && Math.abs(y1 - y2) > 1)) { add(o, it); break; }
+    }
   }
   return pairs;
+}
+// AniList id and every known title of a library show (titles from the AniList lookup For You also uses).
+function dupKeys(it) {
+  const c = alCacheGet(it.id), m = c && c.m;
+  const own = it.id.startsWith('al') ? Number(it.id.slice(2)) : null;
+  const names = [it.title];
+  if (m && m.title && (!own || m.id === own)) names.push(m.title.english, m.title.romaji);
+  return { alId: own || (m && m.id) || null, names: [...new Set(names.map(normTitle).filter(n => n.length >= 2))] };
+}
+// Library looks up shows AniList hasn't been asked about yet, then shows the duplicates line if it finds any.
+let dupFilling = false;
+async function dupFill() {
+  if (dupFilling) return;
+  const todo = Object.values(state.items).filter(i => !isManga(i) && !alCacheGet(i.id));
+  if (!todo.length) return;
+  dupFilling = true;
+  try { await matchLibrary(todo.slice(0, 60)); } catch {}
+  dupFilling = false;
+  const slot = document.getElementById('dupslot');
+  if (slot) slot.innerHTML = dupLine();
 }
 const ST_ORDER = { plan: 0, watching: 1, watched: 2 };
 function mergeDup(keep, drop) {
