@@ -13,6 +13,9 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 // Minimal look: a test switch only the app's owner sees, saved on this device only.
 const OWNER_LOGIN = 'juanvallmib-oss';
 const MIN_KEY = 'anilog.min';
+// Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
+const CRASK_KEY = 'anilog.crask';
+const CR_GIST = document.documentElement.dataset.crgist || '', CR_GFILE = document.documentElement.dataset.crfile || '';
 let MIN = false;
 try { MIN = localStorage.getItem(MIN_KEY) === '1'; } catch {}
 document.documentElement.classList.toggle('min', MIN);
@@ -1772,7 +1775,7 @@ function viewSettings() {
 
     <section class="card">
       <h3>Crunchyroll</h3>
-      <p class="sub">Copy your watch history with the Chrome extension (<strong>Copy watch history</strong>) and paste it here. Finished episodes get ticked.</p>
+      <p class="sub">${CR_GIST && localStorage.getItem(CRASK_KEY) === 'yes' ? `<strong>Automatic.</strong> Episodes you finish on Crunchyroll get ticked here by themselves${syncCfg.crAt ? `. Last new episode ${ago(syncCfg.crAt)}` : ''}.` : 'Copy your watch history with the Chrome extension (<strong>Copy watch history</strong>) and paste it here. Finished episodes get ticked.'}</p>
       <div class="btnrow"><button type="button" class="btn" id="crpaste">Paste from Crunchyroll</button><label class="btn ghost filelabel">Choose file<input type="file" id="crfile" accept=".json,application/json"></label></div>
       <div id="crbox"></div>
       <div id="crlog"></div>
@@ -3566,7 +3569,6 @@ render();
 
 // First open on a page that asks (data-crask, Alex's page only): "Do you watch on Crunchyroll?"
 // No: never asks again. Yes: how to bring the history in, then off to Stats.
-const CRASK_KEY = 'anilog.crask';
 function crAsk() {
   const sheet = document.createElement('div');
   sheet.className = 'sheetwrap';
@@ -3602,6 +3604,7 @@ function crAsk() {
     const act = a.dataset.a;
     if (act === 'no' || act === 'yes') { try { localStorage.setItem(CRASK_KEY, act); } catch {} }
     if (act === 'no' || act === 'later') return close();
+    if (act === 'yes' && CR_GIST) { close(); toast('Crunchyroll connected. New episodes come in by themselves.'); crAutoCheck(true); return; }
     if (act === 'yes') { sheet.querySelector('.crq').hidden = true; sheet.querySelector('.crhow').hidden = false; return; }
     if (act === 'paste') {
       let text = '';
@@ -3617,6 +3620,28 @@ function crAsk() {
 try {
   if (document.documentElement.dataset.crask && !localStorage.getItem(CRASK_KEY)) setTimeout(crAsk, 800);
 } catch {}
+
+// Automatic Crunchyroll for a page with data-crgist ("owner/gistid") and data-crfile: a GitHub job
+// in the anilog repo keeps that gist up to date; we bring in what's new when the app opens.
+let crChecked = 0;
+async function crAutoCheck(force = false) {
+  if (!CR_GIST || !CR_GFILE || crImporting || (!force && Date.now() - crChecked < 10 * 60e3)) return;
+  let ask = null;
+  try { ask = localStorage.getItem(CRASK_KEY); } catch {}
+  if (ask !== 'yes') return;
+  crChecked = Date.now();
+  try {
+    const r = await fetch(`https://gist.githubusercontent.com/${CR_GIST}/raw/${CR_GFILE}?t=${Date.now()}`, { cache: 'no-store' });
+    if (!r.ok) return;
+    const text = await r.text();
+    let at = 0;
+    try { at = JSON.parse(text).at || 0; } catch {}
+    if (!at || at <= (syncCfg.crAt || 0)) return;
+    if (await importCrunchyroll(text)) { syncCfg.crAt = at; saveSyncCfg(); }
+  } catch {}
+}
+setTimeout(() => crAutoCheck(), 2500);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') crAutoCheck(); });
 
 setTimeout(trimCache, 4000);
 

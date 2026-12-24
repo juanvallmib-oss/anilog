@@ -1,0 +1,26 @@
+name: Crunchyroll sync (Alex)
+
+# Every 30 minutes: read Alex's Crunchyroll watch history into a secret gist his AniLog page reads.
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: crunchyroll-alex
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sync
+        env:
+          CR_ETP_RT: ${{ secrets.CR_ETP_RT_ALEX }}
+          CR_KEY: ${{ secrets.CR_KEY }}
+          ANILOG_GIST_TOKEN: ${{ secrets.ANILOG_GIST_TOKEN }}
+          CR_OUT: anilog-alex-crunchyroll.json
+        run: python3 tools/crsync.py
