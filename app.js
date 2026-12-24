@@ -14,9 +14,13 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
-const APP_VERSION = '1.9';
+const APP_VERSION = '2.0';
 const SEEN_KEY = 'anilog.seenversion';
 const PATCH_NOTES = [
+  { v: '2.0', date: 'Dec 24, 2026', added: [
+      'Crunchyroll watchlist: shows you add to your watchlist on Crunchyroll show up in Plan to watch by themselves.',
+      'Duplicate finder: if a show is in your library twice, Library says so. Tap Review to merge them, keeping episodes, rating, note and ranking spot from both.',
+    ] },
   { v: '1.9', date: 'Dec 24, 2026', fixed: [
       'Where to watch shows the same colored buttons in the minimal look as in the original look.',
     ] },
@@ -671,11 +675,13 @@ function viewLibrary() {
         ${genres.length ? `<label class="lpick"><span>${esc(libGenre || 'Genre')}</span><select id="libgenre" aria-label="Genre"><option value="" data-s="Genre">All genres</option>${genres.map(g => `<option ${g === libGenre ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></label>` : ''}
         <label class="lpick"><span>${esc((sorts.find(([k]) => k === libSort) || sorts[0])[2])}</span><select id="libsort" aria-label="Sort">${sorts.map(([k, l, sh]) => `<option value="${k}" data-s="${sh}" ${k === libSort ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       </span></div>
-    ${manga ? mangaStrip() : `${statsStrip()}
+    ${manga ? mangaStrip() : `${statsStrip()}${dupLine()}
     <div id="upnext"></div>`}
     <div class="seg">${filters.map(([k, l]) => `<button type="button" data-filter="${k}" class="${k === libFilter ? 'on' : ''}">${l} <span class="count">${counts[k]}</span></button>`).join('')}</div>
     <div id="libgrid"></div>`;
 
+  const dupBtn = $('#dupopen');
+  if (dupBtn) dupBtn.addEventListener('click', openDuplicates);
   const drawGrid = () => {
     let list = libFilter === 'all' ? items : items.filter(i => i.status === libFilter);
     if (libGenre) list = list.filter(i => genresOf(i.id).includes(libGenre));
@@ -1643,6 +1649,106 @@ async function fixWrongShow(tt, alId) {
     toast('Fixed. Your library now uses the right show');
   }
   location.hash = '#/title/' + nid;
+}
+
+/* ---------------- duplicates ----------------
+   The same show can end up in the library twice: once as its IMDb page (tt…) and once
+   as an AniList-only page (al…), or twice under the same name. Merge keeps the IMDb one. */
+const DUPOK_KEY = 'anilog.dupok';
+const dupKey = (a, b) => [a, b].sort().join('|');
+function findDuplicates() {
+  let ok = [];
+  try { ok = JSON.parse(localStorage.getItem(DUPOK_KEY)) || []; } catch {}
+  const okSet = new Set(ok);
+  const items = Object.values(state.items).filter(i => !isManga(i));
+  const pairs = [], used = new Set();
+  const add = (a, b) => {
+    if (!a || !b || a.id === b.id || isManga(a) || isManga(b) || used.has(a.id) || used.has(b.id) || okSet.has(dupKey(a.id, b.id))) return;
+    const keep = a.id.startsWith('tt') && !b.id.startsWith('tt') ? a : b.id.startsWith('tt') && !a.id.startsWith('tt') ? b : (a.addedAt || 0) <= (b.addedAt || 0) ? a : b;
+    pairs.push([keep, keep === a ? b : a]);
+    used.add(a.id); used.add(b.id);
+  };
+  const ls = k => { try { return localStorage.getItem(CACHE_PREFIX + k); } catch { return null; } };
+  for (const it of items) {
+    if (it.id.startsWith('al')) {
+      // The app now opens this AniLog show as an IMDb page.
+      const tt = ls('almap2.' + it.id.slice(2));
+      if (tt && tt.startsWith('tt')) add(state.items[tt], it);
+    } else if (it.id.startsWith('tt')) {
+      // This IMDb page's AniList match is also in the library on its own.
+      try { const c = JSON.parse(ls('aldetail.' + it.id)); if (c && c.x && c.x.alId) add(it, state.items['al' + c.x.alId]); } catch {}
+    }
+  }
+  // Same name, same kind, and not years apart (remakes keep their own entry).
+  const byName = new Map();
+  for (const it of items) {
+    const n = normTitle(it.title);
+    if (n.length < 2) continue;
+    const k = n + '|' + (it.type === 'movie' ? 'm' : 's');
+    const o = byName.get(k);
+    if (!o) { byName.set(k, it); continue; }
+    const y1 = yearOf(o), y2 = yearOf(it);
+    if (!(y1 && y2 && Math.abs(y1 - y2) > 1)) add(o, it);
+  }
+  return pairs;
+}
+const ST_ORDER = { plan: 0, watching: 1, watched: 2 };
+function mergeDup(keep, drop) {
+  keep.eps = keep.eps || {}; state.deleted = state.deleted || {};
+  const dropNewer = (drop.updatedAt || 0) > (keep.updatedAt || 0);
+  if ((ST_ORDER[drop.status] || 0) > (ST_ORDER[keep.status] || 0)) keep.status = drop.status;
+  if (drop.myRating != null && (keep.myRating == null || dropNewer)) keep.myRating = drop.myRating;
+  if (drop.note && (!keep.note || dropNewer)) keep.note = drop.note;
+  for (const [k, v] of Object.entries(drop.eps || {})) {
+    const cur = keep.eps[k];
+    if (!cur || (typeof v === 'number' && (typeof cur !== 'number' || v < cur))) keep.eps[k] = v;
+  }
+  keep.addedAt = Math.min(keep.addedAt || Date.now(), drop.addedAt || Date.now());
+  // Ranking keeps whichever of the two sat higher.
+  state.rank = [...new Set(state.rank.map(x => x === drop.id ? keep.id : x))];
+  delete state.items[drop.id];
+  state.deleted[drop.id] = Date.now();
+  if (drop.id.startsWith('al') && keep.id.startsWith('tt')) { try { localStorage.setItem(CACHE_PREFIX + 'almap2.' + drop.id.slice(2), keep.id); } catch {} }
+}
+function dupLine() {
+  const n = findDuplicates().length;
+  if (!n) return '';
+  return `<div class="dupline"><span>${n === 1 ? 'A show is' : n + ' shows are'} in your library twice.</span><button type="button" class="link" id="dupopen">Review</button></div>`;
+}
+function openDuplicates() {
+  const sheet = document.createElement('div');
+  sheet.className = 'sheetwrap';
+  document.body.appendChild(sheet);
+  const close = () => { sheet.classList.remove('in'); setTimeout(() => sheet.remove(), 220); render(); };
+  const src = it => it.id.startsWith('tt') ? 'IMDb' : 'AniList';
+  const desc = it => [src(it), it.year, STATUS_LABEL[it.status], it.myRating != null ? '★ ' + it.myRating : '', Object.keys(it.eps || {}).length ? Object.keys(it.eps).length + (Object.keys(it.eps).length === 1 ? ' ep' : ' eps') : ''].filter(Boolean).join(' · ');
+  const draw = () => {
+    const pairs = findDuplicates();
+    if (!pairs.length) { close(); return; }
+    sheet.innerHTML = `<div class="sheet dupsheet" role="dialog" aria-label="Duplicates"><div class="grab"></div>
+      <h3>In your library twice</h3>
+      <p class="sub">Merging keeps one entry with everything from both: episodes, rating, note and ranking spot.</p>
+      <div class="duplist">${pairs.map(([k, d], i) => `<div class="duprow">
+        ${posterHTML(k.poster || d.poster, '', k.title)}
+        <div class="dupmeta"><div class="name">${esc(k.title)}</div><div class="sub">${esc(desc(k))}</div><div class="sub">${esc(d.title !== k.title ? d.title + ' · ' : '')}${esc(desc(d))}</div>
+          <div class="dupacts"><button type="button" class="btn" data-merge="${i}">Merge</button><button type="button" class="link" data-ok="${i}">Not the same</button></div></div>
+      </div>`).join('')}</div>
+      ${pairs.length > 1 ? '<div class="btnrow"><button type="button" class="btn" data-all>Merge all</button></div>' : ''}
+    </div>`;
+    sheet.onclick = e => {
+      if (e.target === sheet) return close();
+      const m = e.target.closest('[data-merge]'), o = e.target.closest('[data-ok]'), all = e.target.closest('[data-all]');
+      if (m) { const [k, d] = pairs[+m.dataset.merge]; mergeDup(k, d); syncRank(state); save(); toast('Merged'); draw(); }
+      else if (o) {
+        const [k, d] = pairs[+o.dataset.ok];
+        let ok = []; try { ok = JSON.parse(localStorage.getItem(DUPOK_KEY)) || []; } catch {}
+        ok.push(dupKey(k.id, d.id)); try { localStorage.setItem(DUPOK_KEY, JSON.stringify(ok)); } catch {}
+        draw();
+      } else if (all) { pairs.forEach(([k, d]) => mergeDup(k, d)); syncRank(state); save(); toast(`Merged ${pairs.length}`); close(); }
+    };
+  };
+  draw();
+  requestAnimationFrame(() => sheet.classList.add('in'));
 }
 
 // Drop old saved pages so storage never fills up. Library shows keep theirs.
@@ -3137,35 +3243,44 @@ async function importCrunchyroll(text) {
   let map = {};
   try { map = JSON.parse(localStorage.getItem('anilog.crmap')) || {}; } catch {}
   const byName = new Map(Object.values(state.items).filter(i => !isManga(i)).map(i => [normTitle(i.title), i.id]));
-  let added = 0, ticked = 0, missed = [], stopped = '';
+  let added = 0, ticked = 0, planned = 0, missed = [], stopped = '';
+  // Find a Crunchyroll title in the library, or look it up and add it with the given status.
+  async function crFind(title, subs, movie, status) {
+    let id = map[title] && state.items[map[title]] ? map[title] : byName.get(normTitle(title)) || null;
+    if (id) return id;
+    let snap = null;
+    try {
+      if (state.apiKey) {
+        const d = await findOnImdb({ titles: [title, ...(subs || [])].filter(Boolean).slice(0, 3), movie });
+        if (d && d.imdbID) { id = d.imdbID; snap = d.Title ? d : (await loadTitle(id)).d; }
+      }
+      if (!id) {
+        // Exact name first, else the most popular of the top matches (skips shorts and specials).
+        const r = await al(`query($s: String) { Page(perPage: 6) { media(search: $s, type: ANIME, format_in: ${movie ? '[MOVIE]' : '[TV, TV_SHORT, ONA, OVA]'}) { id popularity title { english romaji } } } }`, { s: title });
+        const list = r.Page.media, want = normTitle(title);
+        const m = list.find(x => normTitle(x.title.english) === want || normTitle(x.title.romaji) === want)
+          || list.slice().sort((a, b) => (b.popularity || 0) - (a.popularity || 0))[0];
+        if (m) { id = 'al' + m.id; snap = (await loadAniTitle(id)).d; }
+      }
+    } catch (err) {
+      if (err.kind === 'key' || err.kind === 'limit' || err.kind === 'network') throw err;
+    }
+    if (!id) return null;
+    map[title] = id;
+    // A watchlist show you removed from AniLog on purpose stays removed.
+    if (!state.items[id] && snap && !(status === 'plan' && state.deleted[id])) {
+      state.items[id] = { id, ...snapshotFrom(snap), status, myRating: null, addedAt: Date.now(), importedAt: Date.now(), eps: {} };
+      if (status === 'plan') planned++; else added++;
+    }
+    return id;
+  }
   const series = data.s.filter(g => g && typeof g.t === 'string' && Array.isArray(g.e)).slice(0, 500);
   for (let i = 0; i < series.length; i++) {
     const g = series[i];
     log(`Matching ${i + 1} of ${series.length}: ${esc(g.t)}…`);
-    let id = map[g.t] && state.items[map[g.t]] ? map[g.t] : byName.get(normTitle(g.t)) || null;
-    try {
-      if (!id) {
-        let snap = null;
-        if (state.apiKey) {
-          const d = await findOnImdb({ titles: [g.t, ...(g.st || [])].filter(Boolean).slice(0, 3), movie: false });
-          if (d && d.imdbID) { id = d.imdbID; snap = d.Title ? d : (await loadTitle(id)).d; }
-        }
-        if (!id) {
-          // Exact name first, else the most popular of the top matches (skips shorts and specials).
-          const r = await al(`query($s: String) { Page(perPage: 6) { media(search: $s, type: ANIME, format_in: [TV, TV_SHORT, ONA, OVA]) { id popularity title { english romaji } } } }`, { s: g.t });
-          const list = r.Page.media, want = normTitle(g.t);
-          const m = list.find(x => normTitle(x.title.english) === want || normTitle(x.title.romaji) === want)
-            || list.slice().sort((a, b) => (b.popularity || 0) - (a.popularity || 0))[0];
-          if (m) { id = 'al' + m.id; snap = (await loadAniTitle(id)).d; }
-        }
-        if (id && !state.items[id] && snap) {
-          state.items[id] = { id, ...snapshotFrom(snap), status: 'watching', myRating: null, addedAt: Date.now(), importedAt: Date.now(), eps: {} };
-          added++;
-        }
-      }
-    } catch (err) {
-      if (err.kind === 'key' || err.kind === 'limit' || err.kind === 'network') { stopped = err.message; break; }
-    }
+    let id = null;
+    try { id = await crFind(g.t, g.st, false, 'watching'); }
+    catch (err) { stopped = err.message; break; }
     const it = id && state.items[id];
     if (!it) { missed.push(g.t); continue; }
     map[g.t] = id;
@@ -3176,15 +3291,31 @@ async function importCrunchyroll(text) {
       if (!it.eps[k]) { it.eps[k] = at > 1e9 ? at * 1000 : Date.now(); ticked++; }
     }
   }
+  // Watchlist: titles that are new since last time go to Plan to watch (ones already in the library stay as they are).
+  if (!stopped && Array.isArray(data.w)) {
+    let seenW = null;
+    try { seenW = JSON.parse(localStorage.getItem('anilog.crwl')); } catch {}
+    const seen = new Set(Array.isArray(seenW) ? seenW : []);
+    const wl = data.w.filter(w => Array.isArray(w) && typeof w[0] === 'string').slice(0, 300);
+    for (const [t, kind] of wl) {
+      if (seen.has(t)) continue;
+      log(`Watchlist: ${esc(t)}…`);
+      try { await crFind(t, [], kind === 'm', 'plan'); }
+      catch (err) { stopped = err.message; break; }
+      seen.add(t);
+    }
+    try { localStorage.setItem('anilog.crwl', JSON.stringify([...seen].slice(-1000))); } catch {}
+  }
   try { localStorage.setItem('anilog.crmap', JSON.stringify(map)); } catch {}
   syncRank(state);
   save();
   crImporting = false;
   log(`Added <strong>${added}</strong> show${added === 1 ? '' : 's'} and ticked <strong>${ticked}</strong> episode${ticked === 1 ? '' : 's'}.`
+    + (planned ? ` <strong>${planned}</strong> from your watchlist went to Plan to watch.` : '')
     + (stopped ? ` Stopped early: ${esc(stopped)} Paste again later for the rest.` : '')
     + (missed.length ? `<br>Couldn’t find (${missed.length}): ${missed.slice(0, 20).map(esc).join(', ')}${missed.length > 20 ? '…' : ''}.` : ''),
     stopped ? 'sub bad' : 'sub ok');
-  if (added || ticked) toast(ticked ? `Crunchyroll: ticked ${ticked} episode${ticked === 1 ? '' : 's'}` : `Crunchyroll: added ${added} show${added === 1 ? '' : 's'}`);
+  if (added || ticked || planned) toast(ticked ? `Crunchyroll: ticked ${ticked} episode${ticked === 1 ? '' : 's'}` : added ? `Crunchyroll: added ${added} show${added === 1 ? '' : 's'}` : `Crunchyroll: ${planned} added to Plan to watch`);
   return !stopped;
 }
 

@@ -844,3 +844,18 @@ input:not(.stepper input), select, textarea { font-size: 16px !important; }
 .pnbody summary { color: var(--muted); font-size: 14px; cursor: pointer; }
 .patchnotes .btnrow { margin-top: 14px; }
 .patchnotes .btnrow .btn { flex: 1; }
+
+/* duplicates */
+.dupline { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 16px 12px; color: var(--muted); font-size: 13.5px; }
+.dupsheet { max-height: 82vh; display: flex; flex-direction: column; }
+.dupsheet h3 { margin: 4px 0 6px; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.duplist { overflow-y: auto; -webkit-overflow-scrolling: touch; min-height: 0; margin-top: 8px; }
+.duprow { display: flex; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.duprow .poster { flex: none; }
+.dupmeta { min-width: 0; flex: 1; }
+.dupmeta .name { font-weight: 600; }
+.dupmeta .sub { font-size: 12.5px; margin-top: 2px; }
+.dupacts { display: flex; align-items: center; gap: 16px; margin-top: 8px; }
+.dupacts .btn { padding: 6px 14px; font-size: 13px; }
+.dupsheet .btnrow { margin-top: 12px; }
+.dupsheet .btnrow .btn { flex: 1; }

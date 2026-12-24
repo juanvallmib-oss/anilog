@@ -110,11 +110,15 @@ def extra_profile(gtoken, acct, rt, device, primary, profs):
         f = (gh('/gists/' + gid, gtoken).get('files') or {}).get(out_file) or {}
         try: prev = json.loads(f.get('content') or '{}')
         except Exception: prev = {}
-        s_out, changed, n = read_history(acct, {'Authorization': 'Bearer ' + tok['access_token']}, prev)
+        a2 = {'Authorization': 'Bearer ' + tok['access_token']}
+        s_out, changed, n = read_history(acct, a2, prev)
+        wl = read_watchlist(acct, a2)
+        if wl is None: wl = prev.get('w') or []
+        elif wl != (prev.get('w') or []): changed = True
         now = int(time.time() * 1000)
-        out = {'app': 'anilog-cr', 'v': 1, 'auto': True, 'signedIn': True, 'at': now if changed else prev.get('at', now), 'checked': now, 's': s_out}
+        out = {'app': 'anilog-cr', 'v': 1, 'auto': True, 'signedIn': True, 'at': now if changed else prev.get('at', now), 'checked': now, 's': s_out, 'w': wl}
         gh('/gists/' + gid, gtoken, {'files': {out_file: {'content': json.dumps(out, separators=(',', ':'))}}}, 'PATCH')
-        print(f"second profile: read {n} history entries; {sum(len(x['e']) for x in s_out)} episodes across {len(s_out)} shows; changed={changed}")
+        print(f"second profile: read {n} history entries; {sum(len(x['e']) for x in s_out)} episodes across {len(s_out)} shows; watchlist {len(wl)}; changed={changed}")
     finally:
         # A new refresh token from the switch may belong to that profile: switch back so the saved sign-in stays yours.
         if rt2 != rt:
@@ -143,6 +147,27 @@ def episodes(obj, out):
         out.append((str(m['series_title']), str(m.get('season_title') or ''), int(m.get('season_number') or 1), int(ep), at, 1 if done else 0))
         return
     for v in obj.values(): episodes(v, out)
+
+
+def read_watchlist(acct, auth):
+    """Your Crunchyroll watchlist as [[title, 'm' movie | 's' series], ...], newest first; None if it can't be read."""
+    for path in (f'/content/v2/discover/{acct}/watchlist', f'/content/v2/{acct}/watchlist'):
+        try:
+            j = req(CR + path + '?' + urllib.parse.urlencode({'order': 'desc', 'n': 1000, 'locale': 'en-US'}), headers=auth)
+        except urllib.error.HTTPError as e:
+            print('watchlist', 'discover' if 'discover' in path else 'plain', 'HTTP', e.code); continue
+        out, seen = [], set()
+        for it in j.get('data') or []:
+            p = it.get('panel') if isinstance(it.get('panel'), dict) else it
+            kind = p.get('type')
+            if kind == 'episode':
+                t, kind = (p.get('episode_metadata') or {}).get('series_title'), 'series'
+            else:
+                t = p.get('title')
+            if not t or t in seen: continue
+            seen.add(t); out.append([str(t), 'm' if kind == 'movie_listing' else 's'])
+        return out
+    return None
 
 
 def read_history(acct, auth, prev):
@@ -234,15 +259,18 @@ def main():
         new_rt = tok.get('refresh_token') or new_rt
         auth = {'Authorization': 'Bearer ' + tok['access_token']}
     s_out, changed, n_got = read_history(acct, auth, prev)
+    wl = read_watchlist(acct, auth)
+    if wl is None: wl = prev.get('w') or []
+    elif wl != (prev.get('w') or []): changed = True
     if primary:
         try: new_rt = extra_profile(gtoken, acct, new_rt, device, primary, profs)
         except Exception as e: print('::warning::Second profile failed:', type(e).__name__, getattr(e, 'code', ''))
     # Saved every run: 'checked' is when we last read Crunchyroll (shown in the app), 'at' when episodes last changed.
     now = int(time.time() * 1000)
     out = {'app': 'anilog-cr', 'v': 1, 'auto': True, 'signedIn': True, 'at': now if changed else prev.get('at', now), 'checked': now,
-           'dev': device, 'kf': secret_fp, 'k': seal(key, new_rt) if new_rt else None, 's': s_out}
+           'dev': device, 'kf': secret_fp, 'k': seal(key, new_rt) if new_rt else None, 's': s_out, 'w': wl}
     gh('/gists/' + gid, gtoken, {'files': {OUT_FILE: {'content': json.dumps(out, separators=(',', ':'))}}}, 'PATCH')
-    print(f"read {n_got} history entries; {sum(len(x['e']) for x in s_out)} episodes across {len(s_out)} shows; changed={changed}")
+    print(f"read {n_got} history entries; {sum(len(x['e']) for x in s_out)} episodes across {len(s_out)} shows; watchlist {len(wl)}; changed={changed}")
 
 
 if __name__ == '__main__':
