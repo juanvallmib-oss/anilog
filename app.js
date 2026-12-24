@@ -127,7 +127,7 @@ function initials(t) {
 function posterHTML(src, cls = '', title = '') {
   const h = hue(title);
   const ph = `<span class="ph" style="--h:${h}">${initials(title)}</span>`;
-  return `<div class="poster ${cls}">${ph}${src ? `<img src="${esc(src)}" alt="" loading="lazy" onerror="this.remove()">` : ''}</div>`;
+  return `<div class="poster ${cls}">${ph}${src ? `<img src="${esc(src)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">` : ''}</div>`;
 }
 // Which friends left a note on a show: built from the friend profiles saved on this device.
 let noteIdx = null;
