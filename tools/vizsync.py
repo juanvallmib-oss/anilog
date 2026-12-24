@@ -136,7 +136,12 @@ def main():
                    {'token': jwt, 'returnSecureToken': True}, {'Referer': 'https://www.viz.com/'})
     except urllib.error.HTTPError as e:
         fail(f'Firebase sign-in refused ({e.code})')
-    hist = read_history(auth['idToken'], auth['localId'])
+    uid = auth.get('localId')
+    if not uid:  # signInWithCustomToken doesn't return it: it's the token's user_id
+        import base64
+        part = auth['idToken'].split('.')[1]
+        uid = json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4))).get('user_id')
+    hist = read_history(auth['idToken'], uid)
 
     gid = find_gist(gtoken)
     prev = {}
