@@ -1854,13 +1854,26 @@ function viewSettings() {
   $('#malfile').addEventListener('change', importMalFile);
   const crSyncBtn = $('#crsync');
   if (crSyncBtn) crSyncBtn.addEventListener('click', async () => {
-    crSyncBtn.disabled = true; crSyncBtn.textContent = 'Syncing…';
-    const before = syncCfg.crChecked || 0;
-    try { await crSyncNow(); } catch {}
+    crSyncBtn.disabled = true; crSyncBtn.textContent = 'Starting…';
+    let res = false;
+    try { res = await crSyncNow(t => { crSyncBtn.textContent = t; }); } catch {}
     crSyncBtn.disabled = false; crSyncBtn.textContent = 'Sync now';
     drawCrLine();
-    toast((syncCfg.crChecked || 0) > before ? 'Synced with Crunchyroll' : 'Up to date');
+    if (res === 'nokey') return crKeyBox();
+    toast(res === 'done' ? 'Synced with Crunchyroll' : res === 'slow' ? 'Still running on GitHub, check back in a minute' : 'Could not reach Crunchyroll');
   });
+  // The sync key only reads gists; starting the GitHub job needs a key with Actions access to the repo.
+  function crKeyBox() {
+    $('#crbox').innerHTML = `<p class="sub" style="margin-top:12px">To start the sync right away, GitHub needs a key that can run the job. <a href="https://github.com/settings/personal-access-tokens/new?name=AniLog%20Crunchyroll&amp;description=Lets%20AniLog%20start%20the%20Crunchyroll%20sync&amp;target_name=${CR_REPO.split('/')[0]}&amp;expires_in=none&amp;actions=write" target="_blank" rel="noopener">Create one ↗</a>, pick <strong>Only select repositories → anilog</strong>, then paste it here.</p>
+      <div class="field"><input id="crkey" type="password" placeholder="github_pat_…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button type="button" class="btn" id="crkeysave">Save</button></div>`;
+    $('#crkeysave').addEventListener('click', () => {
+      const k = $('#crkey').value.trim();
+      if (!k) return;
+      syncCfg.crKey = k; saveSyncCfg();
+      $('#crbox').innerHTML = '';
+      crSyncBtn.click();
+    });
+  }
   $('#crpaste').addEventListener('click', async () => {
     let text = '';
     try { text = await navigator.clipboard.readText(); } catch {}
@@ -3649,11 +3662,28 @@ async function crFromGist(gist) {
 function crConnected() {
   try { return !!syncCfg.crOwn || (!!CR_GIST && localStorage.getItem(CRASK_KEY) === 'yes'); } catch { return !!syncCfg.crOwn; }
 }
-// Re-read the Crunchyroll history now instead of waiting for the next automatic check.
-async function crSyncNow() {
-  if (CR_GIST && localStorage.getItem(CRASK_KEY) === 'yes') { crChecked = 0; await crAutoCheck(true); return true; }
-  if (syncCfg.crOwn && syncCfg.token) { await syncNow({ manual: false }); return true; }
+// Sync now: start the Crunchyroll job on GitHub, wait for it to finish, then bring in what it read.
+const CR_REPO = 'juanvallmib-oss/anilog';
+async function crStartJob() {
+  for (const k of [syncCfg.crKey, syncCfg.token].filter(Boolean)) {
+    try { await gh(`/repos/${CR_REPO}/actions/workflows/crunchyroll.yml/dispatches`, { method: 'POST', body: JSON.stringify({ ref: 'main' }) }, k); return true; }
+    catch (e) { if (e.kind === 'network') throw e; }
+  }
   return false;
+}
+// Returns 'done', 'slow' (job still running), 'nokey' (no key that can start it) or false.
+async function crSyncNow(onStep) {
+  if (CR_GIST && localStorage.getItem(CRASK_KEY) === 'yes') { crChecked = 0; await crAutoCheck(true); return 'done'; }
+  if (!syncCfg.crOwn || !syncCfg.token) return false;
+  const start = Date.now();
+  if (!(await crStartJob())) { await syncNow({ manual: false }); return 'nokey'; }
+  if (onStep) onStep('Reading Crunchyroll…');
+  while (Date.now() - start < 180e3) {
+    await new Promise(r => setTimeout(r, 7000));
+    try { await crFromGist(await gh('/gists/' + syncCfg.gistId)); } catch {}
+    if ((syncCfg.crChecked || 0) > start - 5000) { await syncNow({ manual: false }); return 'done'; }
+  }
+  return 'slow';
 }
 function crLine() {
   if (!syncCfg.crOwn && (!CR_GIST || localStorage.getItem(CRASK_KEY) !== 'yes')) return '';
