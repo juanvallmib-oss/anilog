@@ -11,13 +11,13 @@ const STATUSES = [
 ];
 const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Watched' };
 // Minimal look: a test switch only the app's owner sees, saved on this device only.
-const OWNER_LOGIN = 'juanvallmib-oss';
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
 const CR_GIST = document.documentElement.dataset.crgist || '', CR_GFILE = document.documentElement.dataset.crfile || '';
-let MIN = false;
-try { MIN = localStorage.getItem(MIN_KEY) === '1'; } catch {}
+// Minimal look is the default; Settings → Appearance can switch back to the original look.
+let MIN = true;
+try { MIN = localStorage.getItem(MIN_KEY) !== '0'; } catch {}
 document.documentElement.classList.toggle('min', MIN);
 const MANGA_LABEL = { plan: 'Plan to read', watching: 'Reading', watched: 'Read' };
 const isManga = it => !!it && it.type === 'manga';
@@ -1302,7 +1302,6 @@ function computeMangaStats(s = state) {
 }
 
 function mangaStrip() {
-  if (MIN) return '';
   const m = computeMangaStats();
   if (!m.any) return '';
   return `<a class="statstrip" href="#/stats">
@@ -1726,31 +1725,11 @@ function onEpisodesClick(e) {
 
 /* ---------------- settings ---------------- */
 
-const isOwner = () => { try { if (localStorage.getItem('anilog.owner') === '1') return true; } catch {} return syncCfg.login === OWNER_LOGIN; };
 
-// Backup unlock for the Tests card: tap the "Settings" title 5 times.
-let ownerTaps = [];
-titleEl.addEventListener('click', () => {
-  if (parseRoute().name !== 'settings' || isOwner()) return;
-  const now = Date.now();
-  ownerTaps = ownerTaps.filter(t => now - t < 2500).concat(now);
-  if (ownerTaps.length >= 5) {
-    ownerTaps = [];
-    try { localStorage.setItem('anilog.owner', '1'); } catch {}
-    toast('Tests unlocked on this phone');
-    viewSettings();
-  }
-});
 
 function viewSettings() {
   const items = Object.values(state.items);
-  const owner = isOwner();
-  view.innerHTML = `${owner ? `
-    <section class="card">
-      <h3>Tests</h3><p class="sub">Only you see these, and they only change this phone.</p>
-      <div class="labrow" style="margin-top:12px"><div><div class="name">Minimal look</div>${MIN ? '<a class="sub" href="#/stats">Your stats ›</a>' : ''}</div>
-        <button type="button" class="switch${MIN ? ' on' : ''}" id="mintoggle" role="switch" aria-checked="${MIN}" aria-label="Minimal look"><span></span></button></div>
-    </section>` : ''}
+  view.innerHTML = `
     <section class="card">
       <h3>IMDb ratings</h3>
       <p class="sub">Ratings come from IMDb through the free OMDb API. Get a free key, open the activation link they email you, then paste the key here.</p>
@@ -1793,10 +1772,12 @@ function viewSettings() {
 
     <section class="card">
       <h3>Appearance</h3>
-      <div class="lbl" style="margin:10px 0 8px">Accent color</div>
+      <div class="labrow"><div><div class="name">Minimal look</div><div class="sub">${MIN ? 'Turn off for the original look.' : 'Clean dark purple, less on screen.'}</div></div>
+        <button type="button" class="switch${MIN ? ' on' : ''}" id="mintoggle" role="switch" aria-checked="${MIN}" aria-label="Minimal look"><span></span></button></div>
+      ${MIN ? '' : `<div class="lbl" style="margin:16px 0 8px">Accent color</div>
       <div class="swatches">${ACCENTS.map(([k, hex]) => `<button type="button" class="swatch ${theme.accent === k ? 'on' : ''}" data-accent="${k}" style="--sw:${hex}" aria-label="${k}"></button>`).join('')}</div>
       <div class="lbl" style="margin:16px 0 8px">Background</div>
-      <div class="seg flushseg">${TONES.map(([k, l]) => `<button type="button" data-tone="${k}" class="${theme.tone === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="seg flushseg">${TONES.map(([k, l]) => `<button type="button" data-tone="${k}" class="${theme.tone === k ? 'on' : ''}">${l}</button>`).join('')}</div>`}
     </section>
 
     <section class="card">
@@ -2136,7 +2117,7 @@ function drawUpNext() {
 }
 
 function statsStrip() {
-  if (MIN || !Object.keys(state.items).length) return '';
+  if (!Object.keys(state.items).length) return '';
   const st = computeStats();
   return `<a class="statstrip" href="#/stats">
     <span><strong>${fmtHours(st.week)}</strong> this week</span>

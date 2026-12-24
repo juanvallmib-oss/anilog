@@ -756,7 +756,9 @@ html.min .upcard { background: none; padding: 0; width: min(72%, 270px); }
 html.min .upcard img, html.min .upcard .ph { border-radius: 5px; }
 html.min .uptick { background: none; border-color: rgba(255, 255, 255, 0.2); }
 html.min .uptick.ok, html.min .uptick:active { background: var(--accent); color: var(--accent-text); }
-html.min .statstrip { display: none; }
+html.min .statstrip { background: none; border: 0; padding: 4px 0; margin: 0 16px 14px; font-size: 13px; color: var(--faint); }
+html.min .statstrip strong { color: var(--muted); font-weight: 600; }
+html.min .statstrip .dotsep { background: var(--faint); }
 
 /* title page */
 html.min .backdrop { filter: blur(40px) saturate(1.05) brightness(0.32); background-color: var(--bg); }
