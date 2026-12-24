@@ -3381,6 +3381,7 @@ async function syncNow({ manual = false } = {}) {
     for (const [id, t] of Object.entries(dirtyItems)) if (syncCfg.dirtyItems && syncCfg.dirtyItems[id] === t) delete syncCfg.dirtyItems[id];
     syncCfg.remoteRankAt = Math.max(syncCfg.remoteRankAt || 0, state.rankAt || 0);
     await pushProfile();
+    setTimeout(() => crFromGist(gist).catch(() => {}), 0);
     syncCfg.lastSync = Date.now();
     syncCfg.error = '';
     saveSyncCfg();
@@ -3621,8 +3622,20 @@ async function crAutoCheck(force = false) {
     if (await importCrunchyroll(text)) { syncCfg.crAt = at; saveSyncCfg(); }
   } catch {}
 }
+// Your own automatic sync: a GitHub job saves your history as crunchyroll.json in the sync gist.
+async function crFromGist(gist) {
+  const f = gist && gist.files && gist.files['crunchyroll.json'];
+  if (!f || crImporting) return;
+  let text = f.content || '';
+  if (f.truncated && f.raw_url) text = await (await fetch(f.raw_url, { cache: 'no-store' })).text();
+  let at = 0, checked = 0;
+  try { const d = JSON.parse(text); at = d.at || 0; checked = d.checked || 0; } catch {}
+  if (!syncCfg.crOwn || checked > (syncCfg.crChecked || 0)) { syncCfg.crOwn = true; syncCfg.crChecked = Math.max(checked, syncCfg.crChecked || 0); saveSyncCfg(); drawCrLine(); }
+  if (!at || at <= (syncCfg.crAt || 0)) return;
+  if (await importCrunchyroll(text)) { syncCfg.crAt = at; saveSyncCfg(); }
+}
 function crLine() {
-  if (!CR_GIST || localStorage.getItem(CRASK_KEY) !== 'yes') return '';
+  if (!syncCfg.crOwn && (!CR_GIST || localStorage.getItem(CRASK_KEY) !== 'yes')) return '';
   return `<strong>Automatic.</strong> Episodes you finish on Crunchyroll get ticked here by themselves.<br>Last synced with Crunchyroll: ${syncCfg.crChecked ? ago(syncCfg.crChecked) : 'not yet'}.`;
 }
 function drawCrLine() { const el = document.getElementById('crline'); if (el) el.innerHTML = crLine(); }

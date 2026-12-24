@@ -56,11 +56,14 @@ def gh(path, token, body=None, method=None):
 
 
 def find_gist(token):
+    # CR_GIST_WITH: write into the gist that holds this file (your AniLog sync gist) instead of a gist of its own.
+    want = os.environ.get('CR_GIST_WITH') or OUT_FILE
     for page in range(1, 11):
         lst = gh(f'/gists?per_page=100&page={page}', token)
         for g in lst:
-            if OUT_FILE in (g.get('files') or {}): return g['id']
+            if want in (g.get('files') or {}): return g['id']
         if len(lst) < 100: break
+    if os.environ.get('CR_GIST_WITH'): fail('No AniLog sync gist found. Turn on GitHub sync in AniLog first (Settings → Sync with GitHub).')
     made = gh('/gists', token, {'description': 'AniLog Crunchyroll history (updated by the anilog repo)', 'public': False,
                                 'files': {OUT_FILE: {'content': json.dumps({'app': 'anilog-cr', 'v': 1, 'at': 0, 's': []})}}}, 'POST')
     return made['id']
