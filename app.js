@@ -1952,6 +1952,10 @@ function viewSettings() {
       <div id="crbox"></div>
       <div id="crlog"></div>
     </section>
+    ${syncCfg.vizChecked ? `<section class="card">
+      <h3>Shonen Jump</h3>
+      <p class="sub" id="vizline">${vizLine()}</p>
+    </section>` : ''}
 
     <section class="card">
       <h3>Backup</h3>
@@ -3624,6 +3628,7 @@ async function syncNow({ manual = false } = {}) {
     syncCfg.remoteRankAt = Math.max(syncCfg.remoteRankAt || 0, state.rankAt || 0);
     await pushProfile();
     setTimeout(() => crFromGist(gist).catch(() => {}), 0);
+    setTimeout(() => vizFromGist(gist).catch(() => {}), 0);
     syncCfg.lastSync = Date.now();
     syncCfg.error = '';
     saveSyncCfg();
@@ -3929,6 +3934,52 @@ async function crFromGist(gist) {
   if (!at || at <= (syncCfg.crAt || 0)) return;
   if (await importCrunchyroll(text)) { syncCfg.crAt = at; saveSyncCfg(); }
 }
+// VIZ / Shonen Jump: a GitHub job (tools/vizsync.py) saves the chapters you've read as viz.json in the
+// sync gist. New manga go into Reading; chapter counts only ever move up.
+async function vizFromGist(gist) {
+  const f = gist && gist.files && gist.files['viz.json'];
+  if (!f) return;
+  let text = f.content || '';
+  if (f.truncated && f.raw_url) text = await (await fetch(f.raw_url, { cache: 'no-store' })).text();
+  let data;
+  try { data = JSON.parse(text); } catch { return; }
+  if (!data || data.app !== 'anilog-viz' || !Array.isArray(data.s)) return;
+  if ((data.checked || 0) > (syncCfg.vizChecked || 0)) { syncCfg.vizChecked = data.checked; saveSyncCfg(); drawVizLine(); }
+  if (!data.at || data.at <= (syncCfg.vizAt || 0)) return;
+  const byName = new Map(Object.values(state.items).filter(isManga).map(i => [normTitle(i.title), i.id]));
+  let added = 0, moved = 0;
+  for (const e of data.s) {
+    const ch = Math.round(Number(e.ch) || 0);
+    if (!e.id || ch < 1) continue;
+    let id = 'mg' + e.id;
+    if (!state.items[id]) id = byName.get(normTitle(e.n)) || byName.get(normTitle(e.t)) || id;
+    let it = state.items[id];
+    const ts = Date.parse(e.ts) || Date.now();
+    if (!it) {
+      if (state.deleted && state.deleted[id] && state.deleted[id] >= ts) continue; // you removed it after reading
+      it = state.items[id] = { id, title: e.n || e.t || 'Untitled', year: e.y ? String(e.y) : '', poster: e.p || '', type: 'manga', imdbRating: 'N/A',
+        ...(e.c ? { chTotal: e.c } : {}), status: 'watching', myRating: null, addedAt: ts, importedAt: Date.now(), eps: {} };
+      added++;
+    } else if (ch > (it.ch || 0)) logChapters(it, ch - (it.ch || 0)); // a new series' backlog isn't today's reading
+    if (ch > (it.ch || 0)) {
+      it.ch = ch;
+      if (it.status === 'plan') it.status = 'watching';
+      it.updatedAt = Date.now();
+      moved++;
+    }
+  }
+  syncCfg.vizAt = data.at; saveSyncCfg();
+  if (added || moved) {
+    save();
+    const r = parseRoute(), typing = document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
+    if (!typing && (r.name === 'library' || r.name === 'stats')) render();
+    toast(`Shonen Jump: ${[added ? `${added} new manga` : '', moved ? `${moved} updated` : ''].filter(Boolean).join(', ')}`);
+  }
+}
+function vizLine() {
+  return syncCfg.vizChecked ? `<strong>Automatic.</strong> Chapters you read on Shonen Jump update your manga by themselves.<br>Last synced with VIZ: ${ago(syncCfg.vizChecked)}.` : '';
+}
+function drawVizLine() { const el = document.getElementById('vizline'); if (el) el.innerHTML = vizLine(); }
 function crConnected() {
   try { return !!syncCfg.crOwn || (!!CR_GIST && localStorage.getItem(CRASK_KEY) === 'yes'); } catch { return !!syncCfg.crOwn; }
 }
