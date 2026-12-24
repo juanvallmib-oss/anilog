@@ -143,6 +143,16 @@ def main():
         uid = json.loads(base64.urlsafe_b64decode(part + '=' * (-len(part) % 4))).get('user_id')
     env, _, uid = str(uid).rpartition('/')  # Firebase uid is "<env>/<viz user id>"
     hist = read_history(auth['idToken'], uid, env or 'production')
+    if not hist and os.environ.get('VIZ_DEBUG'):  # field names and counts only: logs are public
+        import collections
+        for col in ('series', 'manga'):
+            try:
+                d = req(f'https://firestore.googleapis.com/v1/projects/{FB_PROJECT}/databases/(default)/documents/environments/{env or "production"}/users/{uid}/{col}?pageSize=300', headers={'Authorization': 'Bearer ' + auth['idToken']})
+                docs = (d or {}).get('documents', [])
+                c = collections.Counter(f'{k}:{next(iter(v))}' for doc in docs for k, v in (doc.get('fields') or {}).items())
+                print(col, len(docs), 'docs', dict(c))
+            except urllib.error.HTTPError as e:
+                print(col, 'HTTP', e.code)
 
     gid = find_gist(gtoken)
     prev = {}
