@@ -21,5 +21,4 @@ jobs:
         env:
           VIZ_COOKIE: ${{ secrets.VIZ_COOKIE }}
           ANILOG_GIST_TOKEN: ${{ secrets.ANILOG_GIST_TOKEN }}
-          VIZ_DEBUG: "1"
         run: python3 tools/vizsync.py
