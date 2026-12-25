@@ -511,6 +511,10 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 .swatch.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--sw); }
 .flushseg { margin: 0; }
 .flushseg button { flex: 1; }
+/* Background toggle: a real segmented control in both looks */
+#view .flushseg { gap: 0; background: var(--chip); border-radius: 12px; padding: 3px; margin: 0; }
+#view .flushseg button { flex: 1; border: 0; background: none; padding: 9px 0; border-radius: 9px; font-size: 14px; font-weight: 600; color: var(--muted); }
+#view .flushseg button.on { background: var(--raised); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
 
 /* ---------- not interested ---------- */
 .hidebtn {
@@ -747,8 +751,17 @@ html.min:root {
   --bg: #150f24; --bar: rgba(21, 15, 36, 0.74); --tabbar: rgba(21, 15, 36, 0.82);
   --card: #1d162f; --raised: #261d3b; --chip: #211a35;
   --text: #f4f0fc; --muted: #9d92b8; --faint: #5f5578; --line: rgba(196, 176, 255, 0.1);
-  --accent: #e6dcff !important; --accent-soft: rgba(196, 176, 255, 0.14) !important; --accent-text: #150f24;
+  --accent-text: #150f24;
   --star: #f4f0fc; --danger: #ff7a8a;
+}
+/* Minimal look honours the chosen background too (default "Dark" keeps the purple tint). */
+html.min:root[data-tone="black"] {
+  --bg: #000000; --bar: rgba(0, 0, 0, 0.74); --tabbar: rgba(20, 18, 26, 0.85);
+  --card: #100c18; --raised: #181221; --chip: #15101f;
+}
+html.min:root[data-tone="dim"] {
+  --bg: #211a33; --bar: rgba(33, 26, 51, 0.8); --tabbar: rgba(48, 40, 70, 0.88);
+  --card: #2a2340; --raised: #342c4c; --chip: #372f4f; --muted: #a89cc4;
 }
 html.min body { letter-spacing: -0.005em; padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
 html.min ::selection { background: rgba(255, 255, 255, 0.25); }

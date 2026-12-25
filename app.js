@@ -14,9 +14,12 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
-const APP_VERSION = '2.5';
+const APP_VERSION = '2.6';
 const SEEN_KEY = 'anilog.seenversion';
 const PATCH_NOTES = [
+  { v: '2.6', date: 'Dec 25, 2026', added: [
+      'Pick your colors: Settings → Appearance now has the accent color and background (Black / Dark / Dim) in the minimal look too, not just the original look.',
+    ] },
   { v: '2.5', date: 'Dec 25, 2026', added: [
       '“What should I watch?” got a makeover: tap Pick for me and your pick shows up big — its poster, score and genres — with a cleaner My list / Something new switch and tidier filters.',
     ] },
@@ -1975,10 +1978,10 @@ function viewSettings() {
       <h3>Appearance</h3>
       <div class="labrow"><div><div class="name">Minimal look</div><div class="sub">${MIN ? 'Turn off for the original look.' : 'Clean dark purple, less on screen.'}</div></div>
         <button type="button" class="switch${MIN ? ' on' : ''}" id="mintoggle" role="switch" aria-checked="${MIN}" aria-label="Minimal look"><span></span></button></div>
-      ${MIN ? '' : `<div class="lbl" style="margin:16px 0 8px">Accent color</div>
+      <div class="lbl" style="margin:16px 0 8px">Accent color</div>
       <div class="swatches">${ACCENTS.map(([k, hex]) => `<button type="button" class="swatch ${theme.accent === k ? 'on' : ''}" data-accent="${k}" style="--sw:${hex}" aria-label="${k}"></button>`).join('')}</div>
       <div class="lbl" style="margin:16px 0 8px">Background</div>
-      <div class="seg flushseg">${TONES.map(([k, l]) => `<button type="button" data-tone="${k}" class="${theme.tone === k ? 'on' : ''}">${l}</button>`).join('')}</div>`}
+      <div class="seg flushseg">${TONES.map(([k, l]) => `<button type="button" data-tone="${k}" class="${theme.tone === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     </section>
 
     <section class="card">
