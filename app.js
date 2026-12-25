@@ -14,9 +14,12 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
-const APP_VERSION = '2.3';
+const APP_VERSION = '2.4';
 const SEEN_KEY = 'anilog.seenversion';
 const PATCH_NOTES = [
+  { v: '2.4', date: 'Dec 25, 2026', added: [
+      '“What should I watch?” got a makeover: your pick now shows up big, with its poster, score and genres, and a fanned deck invites you to roll the dice.',
+    ] },
   { v: '2.3', date: 'Dec 24, 2026', fixed: [
       'The duplicate finder catches more Japanese/English pairs, even when the Japanese title is spelled differently (like Toumei and Tomei).',
     ] },
@@ -2635,35 +2638,87 @@ async function randomNew() {
   drawDiscover();
 }
 
+// A chevron used on the reveal card's "Open" affordance.
+const PICK_CHEV = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const PICK_SPARK = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 3l1.8 5L19 10l-5.2 1.9L12 17l-1.8-5.1L5 10l5.2-2z" fill="currentColor"/><path d="M18.5 15l.7 2 2 .8-2 .8-.7 2-.8-2-2-.8 2-.8z" fill="currentColor" opacity="0.75"/></svg>';
+
+// The cinematic reveal card shared by both "My list" and "Something new".
+function pickReveal(o) {
+  const attrs = o.data ? Object.entries(o.data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ') : '';
+  return `<a class="pickshow reveal" href="${o.href}" ${attrs}>
+    ${o.cover ? `<div class="pickglow" style="background-image:url('${esc(o.cover)}')"></div>` : ''}
+    <div class="pickrow">
+      <div class="pickposter">${posterHTML(o.cover, 'big', o.title)}${o.score ? `<span class="tl">${o.score}</span>` : ''}</div>
+      <div class="pickinfo">
+        <div class="pickeyebrow">Tonight’s pick</div>
+        <div class="pickname">${esc(o.title)}</div>
+        ${o.meta ? `<div class="pickmeta">${esc(o.meta)}</div>` : ''}
+        ${o.genres ? `<div class="pickgenres">${o.genres.map(g => `<span class="pickgenre">${esc(g)}</span>`).join('')}</div>` : ''}
+        <span class="pickcta">${o.cta || 'Open'}${PICK_CHEV}</span>
+      </div>
+    </div>
+  </a>`;
+}
+
 function pickHTML() {
   const plan = planItems();
   const src = pickSrc || (plan.length ? 'list' : 'new');
   const genres = src === 'list' ? [...new Set(plan.flatMap(i => genresOf(i.id)))].sort() : AL_GENRES;
   if (pickGenre && !genres.includes(pickGenre)) pickGenre = '';
-  let result = '';
+  let stage = '', shown = false;
   if (src === 'list') {
     const it = pickResult ? state.items[pickResult] : null;
-    if (!plan.length) result = '<p class="sub">Your Plan to watch list is empty. Add shows to it, or try <strong>Something new</strong>.</p>';
-    else if (pickResult === '') result = '<p class="sub">Nothing in Plan to watch matches that.</p>';
-    else if (it) result = `<a class="pickres" href="#/title/${it.id}">${posterHTML(it.poster, 'big', it.title)}<div><div class="name">${esc(it.title)}</div><div class="sub">${esc([it.year, it.type === 'movie' ? 'Movie' : 'Series'].filter(Boolean).join(' · '))}</div>${num(it.imdbRating) != null ? `<div style="margin-top:8px">${pill(num(it.imdbRating))}</div>` : ''}</div></a>`;
-  } else if (pickBusy) result = '<p class="sub">Finding something…</p>';
-  else if (pickNew === false) result = '<p class="sub">Couldn’t find anything new that matches. Try another genre.</p>';
-  else if (pickNew) {
-    const m = pickNew, sc = scoreBadge(m);
-    result = `<a class="pickres" href="#/library" data-q="${esc(alName(m))}" data-al="${m.id}" data-en="${esc((m.title && m.title.english) || '')}" data-ro="${esc((m.title && m.title.romaji) || '')}" data-movie="${m.format === 'MOVIE' ? 1 : ''}" data-year="${m.seasonYear || ''}">
-      ${posterHTML(m.coverImage && m.coverImage.large, 'big', alName(m))}<div><div class="name">${esc(alName(m))}</div>
-      <div class="sub">${esc([m.seasonYear, m.format === 'MOVIE' ? 'Movie' : 'Series'].filter(Boolean).join(' · '))}</div>
-      <div class="sub">${esc((m.genres || []).slice(0, 3).join(' · '))}</div>
-      ${sc ? `<div style="margin-top:8px">${sc}</div>` : ''}</div></a>`;
+    if (!plan.length) stage = `<div class="pickmsg"><p class="sub">Your <strong>Plan to watch</strong> list is empty. Add shows to it, or try <strong>Something new</strong>.</p></div>`;
+    else if (pickResult === '') stage = `<div class="pickmsg"><p class="sub">Nothing in Plan to watch matches that. Try another filter.</p></div>`;
+    else if (it) {
+      shown = true;
+      stage = pickReveal({
+        href: `#/title/${it.id}`,
+        cover: it.poster,
+        title: it.title,
+        meta: [it.year, it.type === 'movie' ? 'Movie' : 'Series'].filter(Boolean).join(' · '),
+        genres: genresOf(it.id).slice(0, 3),
+        score: num(it.imdbRating) != null ? pill(num(it.imdbRating)) : '',
+      });
+    }
+  } else if (pickBusy) {
+    stage = `<div class="pickmsg loadingrow"><span class="spin1"></span><p class="sub">Finding something…</p></div>`;
+  } else if (pickNew === false) {
+    stage = `<div class="pickmsg"><p class="sub">Couldn’t find anything new that matches. Try another genre.</p></div>`;
+  } else if (pickNew) {
+    shown = true;
+    const m = pickNew;
+    stage = pickReveal({
+      href: '#/library',
+      data: { q: alName(m), al: m.id, en: (m.title && m.title.english) || '', ro: (m.title && m.title.romaji) || '', movie: m.format === 'MOVIE' ? 1 : '', year: m.seasonYear || '' },
+      cover: m.coverImage && m.coverImage.large,
+      title: alName(m),
+      meta: [m.seasonYear, m.format === 'MOVIE' ? 'Movie' : 'Series'].filter(Boolean).join(' · '),
+      genres: (m.genres || []).slice(0, 3),
+      score: scoreBadge(m),
+      cta: 'See details',
+    });
   }
-  const shown = src === 'list' ? !!(pickResult && state.items[pickResult]) : !!pickNew;
+  // Nothing picked yet: an inviting teaser so the top of For You never sits empty.
+  if (!stage) {
+    const covers = (src === 'list' ? plan.map(i => i.poster) : disc.picks.map(p => p.m.coverImage && p.m.coverImage.large)).filter(Boolean).slice(0, 5);
+    const fan = covers.length
+      ? `<div class="pickfan">${covers.map((c, i) => `<span class="pf" style="--i:${i}"><img src="${esc(c)}" alt="" loading="lazy" decoding="async" onerror="this.closest('.pf').remove()"></span>`).join('')}</div>`
+      : `<div class="pickfan empty"><span class="pf"></span><span class="pf"></span><span class="pf"></span></div>`;
+    stage = `<div class="pickempty">
+      ${fan}
+      <div class="pickh">${src === 'list' ? 'One from your list' : 'Something new'}</div>
+      <p class="sub">Can’t decide? Let AniLog roll the dice.</p>
+    </div>`;
+  }
+  const disabled = pickBusy || (src === 'list' && !plan.length);
   return `<section class="card pick">
     <h3>What should I watch?</h3>
     <div class="seg pickseg">${[['list', 'My list'], ['new', 'Something new']].map(([k, l]) => `<button type="button" data-src="${k}" class="${src === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div class="chips flush" id="pickkind">${[['', 'Anything'], ['series', 'Series'], ['movie', 'Movie']].map(([k, l]) => `<button type="button" data-kind="${k}" class="${pickKind === k ? 'on' : ''}">${l}</button>`).join('')}
       ${genres.length ? `<select id="pickgenre" class="chipselect" aria-label="Genre"><option value="">Any genre</option>${genres.map(g => `<option ${g === pickGenre ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select>` : ''}</div>
-    ${result}
-    <div class="btnrow"><button type="button" class="btn" id="dopick" ${pickBusy ? 'disabled' : ''}>${shown ? 'Pick again' : 'Pick for me'}</button></div>
+    <div class="pickstage">${stage}</div>
+    <div class="btnrow"><button type="button" class="btn pickgo" id="dopick" ${disabled ? 'disabled' : ''}>${PICK_SPARK}<span>${shown ? 'Pick again' : 'Pick for me'}</span></button></div>
   </section>`;
 }
 
