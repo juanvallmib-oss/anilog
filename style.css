@@ -394,21 +394,31 @@ body.dragging-active { -webkit-user-select: none; user-select: none; }
 .pickcta { display: inline-flex; align-items: center; gap: 2px; margin-top: 13px; font-size: 14px; font-weight: 700; color: var(--text); }
 .pickcta svg { margin-top: 1px; }
 
-/* empty teaser: a fanned deck + prompt so the top never sits blank */
-.pickempty { text-align: center; padding: 8px 8px 2px; }
-.pickfan { position: relative; height: 116px; width: 200px; margin: 4px auto 16px; }
-.pickfan .pf {
-  position: absolute; left: 50%; top: 2px; width: 76px; height: 112px; margin-left: -38px;
-  border-radius: 10px; overflow: hidden; background: linear-gradient(150deg, #2a2a38, #16161d);
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.5), inset 0 0 0 1px rgba(255, 255, 255, 0.09);
-  transform: rotate(calc((var(--i) - 2) * 11deg)) translateX(calc((var(--i) - 2) * 30px)) translateY(calc(var(--i) * var(--i) * 1px));
-}
-.pickfan .pf img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.pickfan.empty .pf:nth-child(1) { --i: 1; }
-.pickfan.empty .pf:nth-child(2) { --i: 2; }
-.pickfan.empty .pf:nth-child(3) { --i: 3; }
+/* empty prompt (mostly the "Something new" source before a tap) */
+.pickempty { padding: 26px 4px; }
 .pickh { font-size: 18px; font-weight: 800; letter-spacing: -0.02em; }
 .pickempty .sub { margin-top: 4px; }
+
+/* source toggle: a real segmented control in both looks */
+.pick .pickseg {
+  display: flex; gap: 0; margin: 2px 0 14px;
+  background: var(--chip); border-radius: 12px; padding: 3px;
+}
+.pick .pickseg button {
+  flex: 1; border: 0; background: none; padding: 9px 0; border-radius: 9px;
+  font-size: 14px; font-weight: 600; color: var(--muted); white-space: nowrap;
+  transition: color 0.15s, background 0.15s;
+}
+.pick .pickseg button.on { background: var(--raised); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
+
+/* kind + genre filters: tidy little pills */
+.pick #pickkind { gap: 6px; margin: 0; align-items: center; flex-wrap: wrap; }
+.pick #pickkind button, #view .pick .chipselect {
+  border: 0; background: var(--chip); color: var(--muted);
+  padding: 6px 13px; border-radius: 99px; font-size: 13px; font-weight: 600; white-space: nowrap;
+}
+.pick #pickkind button.on { background: var(--accent-soft); color: var(--accent); }
+#view .pick .chipselect { margin-left: auto; padding-left: 13px; }
 
 .pickmsg { padding: 20px 4px; }
 .pickmsg.loadingrow { display: flex; align-items: center; gap: 10px; padding: 16px 4px; }
@@ -872,7 +882,6 @@ html.min .pickposter .poster.big { border-radius: 8px; }
 html.min .pickname { font-weight: 700; }
 html.min .pickgenre { background: rgba(255, 255, 255, 0.08); }
 html.min .pickeyebrow { color: var(--accent); }
-html.min .pickfan .pf { border-radius: 7px; }
 
 /* sheets, toasts */
 html.min .sheet { background: var(--card); border-top: 0.5px solid var(--line); }

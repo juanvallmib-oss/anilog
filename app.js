@@ -2699,16 +2699,11 @@ function pickHTML() {
       cta: 'See details',
     });
   }
-  // Nothing picked yet: an inviting teaser so the top of For You never sits empty.
+  // Nothing picked yet (mainly the "Something new" source before a tap): a clean prompt.
   if (!stage) {
-    const covers = (src === 'list' ? plan.map(i => i.poster) : disc.picks.map(p => p.m.coverImage && p.m.coverImage.large)).filter(Boolean).slice(0, 5);
-    const fan = covers.length
-      ? `<div class="pickfan">${covers.map((c, i) => `<span class="pf" style="--i:${i}"><img src="${esc(c)}" alt="" loading="lazy" decoding="async" onerror="this.closest('.pf').remove()"></span>`).join('')}</div>`
-      : `<div class="pickfan empty"><span class="pf"></span><span class="pf"></span><span class="pf"></span></div>`;
     stage = `<div class="pickempty">
-      ${fan}
       <div class="pickh">${src === 'list' ? 'One from your list' : 'Something new'}</div>
-      <p class="sub">Can’t decide? Let AniLog roll the dice.</p>
+      <p class="sub">Can’t decide? Tap Pick for me and I’ll choose.</p>
     </div>`;
   }
   const disabled = pickBusy || (src === 'list' && !plan.length);
@@ -2757,6 +2752,8 @@ function seasonHTML() {
 
 function drawDiscover() {
   if (parseRoute().name !== 'discover') return;
+  // Show a pick right away for the offline "My list" source, so the hero card is there by default.
+  if ((pickSrc || (planItems().length ? 'list' : 'new')) === 'list' && pickResult == null && !pickBusy && planItems().length) randomPick();
   const hasLib = Object.keys(state.items).length > 0;
   let picksHTML = '';
   if (hasLib) {
