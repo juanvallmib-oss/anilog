@@ -14,10 +14,10 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
-const APP_VERSION = '2.4';
+const APP_VERSION = '2.5';
 const SEEN_KEY = 'anilog.seenversion';
 const PATCH_NOTES = [
-  { v: '2.4', date: 'Dec 25, 2026', added: [
+  { v: '2.5', date: 'Dec 25, 2026', added: [
       '“What should I watch?” got a makeover: tap Pick for me and your pick shows up big — its poster, score and genres — with a cleaner My list / Something new switch and tidier filters.',
     ] },
   { v: '2.3', date: 'Dec 24, 2026', fixed: [
