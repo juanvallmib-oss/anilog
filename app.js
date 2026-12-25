@@ -2752,8 +2752,6 @@ function seasonHTML() {
 
 function drawDiscover() {
   if (parseRoute().name !== 'discover') return;
-  // Show a pick right away for the offline "My list" source, so the hero card is there by default.
-  if ((pickSrc || (planItems().length ? 'list' : 'new')) === 'list' && pickResult == null && !pickBusy && planItems().length) randomPick();
   const hasLib = Object.keys(state.items).length > 0;
   let picksHTML = '';
   if (hasLib) {
