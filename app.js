@@ -18,7 +18,7 @@ const APP_VERSION = '2.4';
 const SEEN_KEY = 'anilog.seenversion';
 const PATCH_NOTES = [
   { v: '2.4', date: 'Dec 25, 2026', added: [
-      '“What should I watch?” got a makeover: your pick now shows up big, with its poster, score and genres, and a fanned deck invites you to roll the dice.',
+      '“What should I watch?” got a makeover: tap Pick for me and your pick shows up big — its poster, score and genres — with a cleaner My list / Something new switch and tidier filters.',
     ] },
   { v: '2.3', date: 'Dec 24, 2026', fixed: [
       'The duplicate finder catches more Japanese/English pairs, even when the Japanese title is spelled differently (like Toumei and Tomei).',
