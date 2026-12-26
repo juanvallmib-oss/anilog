@@ -14,9 +14,12 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
-const APP_VERSION = '2.6';
+const APP_VERSION = '2.7';
 const SEEN_KEY = 'anilog.seenversion';
 const PATCH_NOTES = [
+  { v: '2.7', date: 'Dec 26, 2026', added: [
+      'Manga picks for you: For You now recommends manga based on the manga you’ve read and rated, with its own top-genre filters.',
+    ] },
   { v: '2.6', date: 'Dec 25, 2026', added: [
       'Pick your colors: Settings → Appearance now has the accent color and background (Black / Dark / Dim) in the minimal look too, not just the original look.',
     ] },
@@ -2560,6 +2563,111 @@ async function buildPicks() {
   drawDiscover();
 }
 
+/* Manga picks: same idea as the anime engine, but each manga already carries its
+   AniList id (the library id is "mg" + AniList id), so no name matching is needed.
+   Recommendations are filtered to manga only. */
+const discM = { key: '', loading: false, error: '', picks: [], genres: [], pick: '' };
+const notHiddenM = m => !(state.hidden['mg' + m.id] && state.hidden['mg' + m.id].on);
+
+async function matchManga(items) {
+  const out = {};
+  const todo = [];
+  for (const it of items) {
+    const c = alCacheGet(it.id);
+    if (c && (c.m === null || c.m.v === 2)) out[it.id] = c.m; else todo.push(it);
+  }
+  for (let i = 0; i < todo.length; i += 6) {
+    const chunk = todo.slice(i, i + 6);
+    const vars = {}, defs = [], parts = [];
+    chunk.forEach((it, k) => {
+      vars['m' + k] = Number(it.id.slice(2));
+      defs.push(`$m${k}: Int`);
+      parts.push(`b${k}: Page(perPage: 1) { media(id: $m${k}, type: MANGA) { ${AL_FIELDS} recommendations(sort: RATING_DESC, perPage: 10) { nodes { rating mediaRecommendation { ${AL_FIELDS} type isAdult } } } } }`);
+    });
+    let data;
+    try { data = await al(`query(${defs.join(', ')}) { ${parts.join(' ')} }`, vars); }
+    catch (err) { if (Object.keys(out).length) break; throw err; }
+    chunk.forEach((it, k) => {
+      const pg = data['b' + k];
+      const m = (pg && pg.media && pg.media[0]) || null;
+      const slim = m && {
+        v: 2, id: m.id, title: m.title, genres: m.genres || [],
+        recs: ((m.recommendations && m.recommendations.nodes) || [])
+          .filter(n => n.mediaRecommendation && !n.mediaRecommendation.isAdult && n.mediaRecommendation.type === 'MANGA')
+          .map(n => ({ rating: n.rating || 0, m: { ...n.mediaRecommendation, isAdult: undefined, type: undefined } })),
+      };
+      alCachePut(it.id, slim);
+      out[it.id] = slim;
+    });
+  }
+  return out;
+}
+
+async function buildMangaPicks() {
+  const items = Object.values(state.items).filter(i => isManga(i) && /^mg\d+$/.test(i.id));
+  const key = items.map(i => i.id + i.status + i.myRating).sort().join();
+  if (!items.length) { discM.picks = []; discM.genres = []; discM.key = key; return; }
+  if (key === discM.key && !discM.error) return;
+  discM.loading = true; discM.error = ''; drawDiscover();
+  try {
+    const matched = await matchManga(items);
+    const owned = new Set(items.map(i => Number(i.id.slice(2))));
+    const ownedNames = new Set(items.map(i => normTitle(i.title)));
+    const ownedSeries = new Set(items.map(i => seriesKey(i.title)).filter(k => k.length >= 4));
+    Object.values(matched).forEach(m => { if (m) { owned.add(m.id); ownedNames.add(normTitle(m.title.english)); ownedNames.add(normTitle(m.title.romaji)); seriesKeys(m).forEach(k => ownedSeries.add(k)); } });
+    const g = {};
+    const picks = new Map();
+    for (const it of items) {
+      const m = matched[it.id];
+      if (!m) continue;
+      const w = itemWeight(it);
+      m.genres.forEach(x => { g[x] = (g[x] || 0) + w; });
+      if (w <= 0) continue;
+      for (const r of m.recs) {
+        const rm = r.m;
+        if (owned.has(rm.id) || ownedNames.has(normTitle(rm.title.english)) || ownedNames.has(normTitle(rm.title.romaji))) continue;
+        if (seriesKeys(rm).some(k => ownedSeries.has(k))) continue;
+        const p = picks.get(rm.id) || { m: rm, score: 0, because: null, bw: -1 };
+        p.score += w * Math.log2(2 + Math.max(0, r.rating));
+        if (w > p.bw) { p.bw = w; p.because = it.title; }
+        picks.set(rm.id, p);
+      }
+    }
+    const top = Math.max(1, ...Object.values(g));
+    for (const p of picks.values()) {
+      const fit = (p.m.genres || []).reduce((a, x) => a + Math.max(0, g[x] || 0), 0) / top;
+      p.score *= 1 + 0.15 * fit;
+      p.score += (p.m.averageScore || 60) / 100;
+    }
+    discM.genres = Object.entries(g).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k]) => k);
+    const seen = new Set();
+    discM.picks = [...picks.values()].sort((a, b) => b.score - a.score).filter(p => {
+      const ks = seriesKeys(p.m);
+      if (ks.some(k => seen.has(k))) return false;
+      ks.forEach(k => seen.add(k));
+      return true;
+    }).slice(0, 40);
+    if (discM.pick && !discM.genres.includes(discM.pick)) discM.pick = '';
+    discM.key = key;
+  } catch (err) {
+    discM.error = err.message;
+  }
+  discM.loading = false;
+  drawDiscover();
+}
+
+// A manga pick poster: links straight to its AniList-backed manga page, with its own hide.
+function mangaPickTile(m, sub) {
+  const sc = m.averageScore ? m.averageScore / 10 : null;
+  const scHTML = sc ? `<span class="pill al ${rClass(sc)}" title="AniList score">${fmt(sc)}<small>AL</small></span>` : '';
+  const id = 'mg' + m.id;
+  return `<a class="tile" href="#/title/${id}">
+    <div class="tposter">${posterHTML(m.coverImage && m.coverImage.large, 'fill', alName(m))}${scHTML ? `<span class="tl">${scHTML}</span>` : ''}<button type="button" class="hidebtn" data-mghide="${id}" data-title="${esc(alName(m))}" aria-label="Not interested">&times;</button></div>
+    <div class="tname">${esc(alName(m))}</div>
+    <div class="tsub">${esc(sub)}</div>
+  </a>`;
+}
+
 async function loadBrowse(genre) {
   disc.browse = genre; disc.browseList = null; disc.browseErr = ''; disc.browseLoading = true;
   drawDiscover();
@@ -2767,6 +2875,18 @@ function drawDiscover() {
         : `<p class="hint">${disc.picks.length ? 'No picks in this genre yet.' : 'Rate a few shows you’ve watched and picks will show up here.'}</p>`;
     }
   }
+  const hasManga = Object.values(state.items).some(isManga);
+  let mangaPicksHTML = '';
+  if (hasManga) {
+    if (discM.loading && !discM.picks.length) mangaPicksHTML = `<div class="loading">Finding manga for you…</div>`;
+    else if (discM.error && !discM.picks.length) mangaPicksHTML = `<div class="notice err">${esc(discM.error)}</div>`;
+    else {
+      const list = discM.picks.filter(p => notHiddenM(p.m) && (!discM.pick || (p.m.genres || []).includes(discM.pick))).slice(0, 18);
+      mangaPicksHTML = list.length
+        ? `<div class="grid">${list.map(p => mangaPickTile(p.m, 'Like ' + p.because)).join('')}</div>`
+        : `<p class="hint">${discM.picks.length ? 'No manga picks in this genre yet.' : 'Add and rate some manga and picks will show up here.'}</p>`;
+    }
+  }
   const bl = disc.browseList ? disc.browseList.filter(m => notOwned(m) && notHidden(m)).slice(0, 24) : [];
   view.innerHTML = `
     ${pickHTML()}
@@ -2775,6 +2895,10 @@ function drawDiscover() {
       ${disc.genres.length ? `<div class="chips" id="pickg"><button type="button" data-g="" class="${disc.pick ? '' : 'on'}">All</button>${disc.genres.map(x => `<button type="button" data-g="${esc(x)}" class="${disc.pick === x ? 'on' : ''}">${esc(x)}</button>`).join('')}</div>` : `<p class="hint">${disc.loading ? 'Working it out…' : 'Rate some shows to see your top genres.'}</p>`}
       <h2 class="sec">Picks for you</h2>
       ${picksHTML}` : `<div class="notice">Add and rate a few shows in your library to get personal picks. Here’s what’s popular in the meantime.</div>`}
+    ${hasManga ? `
+      <h2 class="sec">Manga picks for you</h2>
+      ${discM.genres.length ? `<div class="chips" id="pickmg"><button type="button" data-mg="" class="${discM.pick ? '' : 'on'}">All</button>${discM.genres.map(x => `<button type="button" data-mg="${esc(x)}" class="${discM.pick === x ? 'on' : ''}">${esc(x)}</button>`).join('')}</div>` : ''}
+      ${mangaPicksHTML}` : ''}
     ${seasonHTML()}
     <h2 class="sec">${disc.browse ? 'Popular in ' + esc(disc.browse) : 'Trending now'}</h2>
     <div class="chips" id="browseg"><button type="button" data-b="" class="${disc.browse ? '' : 'on'}">Trending</button>${AL_GENRES.map(x => `<button type="button" data-b="${esc(x)}" class="${disc.browse === x ? 'on' : ''}">${esc(x)}</button>`).join('')}</div>
@@ -2782,6 +2906,15 @@ function drawDiscover() {
     <p class="foot">Recommendations from <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>.</p>`;
 
   view.querySelectorAll('[data-g]').forEach(b => b.addEventListener('click', () => { disc.pick = b.dataset.g; drawDiscover(); }));
+  view.querySelectorAll('[data-mg]').forEach(b => b.addEventListener('click', () => { discM.pick = b.dataset.mg; drawDiscover(); }));
+  view.querySelectorAll('[data-mghide]').forEach(b => b.addEventListener('click', e => {
+    e.preventDefault(); e.stopPropagation();
+    const id = b.dataset.mghide;
+    state.hidden[id] = { on: true, t: Date.now(), title: b.dataset.title || '' };
+    save();
+    drawDiscover();
+    toast('Hidden from For You', { label: 'Undo', run: () => { state.hidden[id] = { ...state.hidden[id], on: false, t: Date.now() }; save(); drawDiscover(); } });
+  }));
   const pickSrcNow = () => pickSrc || (planItems().length ? 'list' : 'new');
   view.querySelectorAll('[data-src]').forEach(b => b.addEventListener('click', () => { pickSrc = b.dataset.src; drawDiscover(); }));
   view.querySelectorAll('[data-kind]').forEach(b => b.addEventListener('click', () => { pickKind = b.dataset.kind; pickResult = null; pickNew = null; drawDiscover(); }));
@@ -2844,6 +2977,7 @@ async function openAniList(a) {
 function viewDiscover() {
   drawDiscover();
   buildPicks();
+  buildMangaPicks();
   if (!disc.browseList && !disc.browseLoading && !disc.browseErr) loadBrowse(disc.browse);
   if (!seasonState.list && !seasonState.loading && !seasonState.err) loadSeason(seasonState.which);
 }
