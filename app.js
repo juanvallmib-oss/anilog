@@ -14,9 +14,12 @@ const STATUS_LABEL = { plan: 'Plan to watch', watching: 'Watching', watched: 'Wa
 const MIN_KEY = 'anilog.min';
 // Crunchyroll question / automatic import (friend pages opt in with data-crask, data-crgist, data-crfile).
 const CRASK_KEY = 'anilog.crask';
-const APP_VERSION = '2.7';
+const APP_VERSION = '2.8';
 const SEEN_KEY = 'anilog.seenversion';
 const PATCH_NOTES = [
+  { v: '2.8', date: 'Dec 27, 2026', added: [
+      'Your streak now counts manga too: a day you read a chapter keeps the streak going even if you didn’t watch anything. (The manga-only Reading streak stays in manga stats.)',
+    ] },
   { v: '2.7', date: 'Dec 26, 2026', added: [
       'Manga picks for you: For You now recommends manga based on the manga you’ve read and rated, with its own top-genre filters.',
     ] },
@@ -2213,7 +2216,16 @@ function computeStats(s = state) {
     for (const v of Object.values(it.eps || {})) if (typeof v === 'number') add(v, per, true);
     if (it.type === 'movie' && it.status === 'watched' && it.watchedAt) add(it.watchedAt, per, false);
   }
-  // Streak: days in a row with something watched, counting back from today (or yesterday).
+  // A day with manga read counts toward the streak too (chapter days are ISO keys;
+  // convert them to dayKey's format). Reading doesn't add to watch-time totals.
+  for (const it of Object.values(s.items)) {
+    if (!isManga(it)) continue;
+    for (const k of Object.keys(it.chd || {})) {
+      const [y, mo, d] = k.split('-').map(Number);
+      if (y && mo) out.days.add(dayKey(new Date(y, mo - 1, d).getTime()));
+    }
+  }
+  // Streak: days in a row with something watched or read, counting back from today (or yesterday).
   const day = 24 * 60 * 60 * 1000;
   let cur = 0, t = Date.now();
   if (!out.days.has(dayKey(t))) t -= day;
